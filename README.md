@@ -57,16 +57,20 @@ the command line. [dtl-0.1.0.vsix](dist/dtl-0.1.0.vsix)
 code --install-extension dist/dtl-0.1.0.vsix
 ```
 
-Set **DTL: Server Path** to the absolute path to `dt`. Open a `.dt` file for
-highlighting, completion, hover, go-to-definition and diagnostics. The **DTL**
-output channel shows language-client and launch errors. The server uses the
+On Linux and macOS, set **DTL: Server Path** to the absolute path to `dt`.
+On Windows, configure the extension to launch `dt` through Python.
+[Windows setup](vscode/README.md)
+
+Open a `.dt` file for highlighting, completion, hover, go-to-definition and
+diagnostics. The **DTL** output channel shows language-client and launch
+errors. The server uses the
 same kernel checker as the CLI and checks text in memory. The VSIX includes
 the editor client and uses the configured local checker for its server.
 
 Run `npm run package --prefix vscode` after installing the pinned npm
 dependencies to rebuild the VSIX. To debug the client, open the `vscode/`
 directory in VS Code and run **Run DTL Extension** in the Extension Development
-Host. Set **DTL: Server Path** in that host and open `usercode.dt`. Inspect local
+Host. Configure the server in that host and open `usercode.dt`. Inspect local
 binding and constructor hovers, jump from `.intro` to its enum declaration, and
 edit a proof in an unsaved fixture to see diagnostics appear and clear.
 

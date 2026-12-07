@@ -29,7 +29,14 @@
           "type": "string",
           "default": "dt",
           "scope": "machine-overridable",
-          "description": "Path to the DTL checker executable. VS Code starts it with the lsp subcommand."
+          "description": "Executable that launches DTL, such as dt or a Python interpreter."
+        },
+        "dtl.serverArgs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "machine-overridable",
+          "description": "Arguments passed to the DTL server executable before the lsp subcommand."
         }
       }
     }
