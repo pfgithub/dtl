@@ -4,7 +4,8 @@ DTL checks single-file dependent type and proof programs in `.dt` files. The
 frontend parses source, resolves names in a fresh file environment, and lowers
 the result to a controlled Lean elaboration interface. Lean 4 checks the
 declarations and the generated recursor applications. The checker audits all
-accepted declarations for transitive dependencies on explicit source axioms.
+accepted declarations for transitive dependencies on explicit axioms and
+`sorry`.
 
 ## Check a file
 
@@ -24,11 +25,16 @@ The first invocation builds the Lean interface and caches it under
 nonzero exit code if any declaration has a diagnostic. Use `--dump-backend`
 when debugging elaboration.
 
-The migrated exercise file keeps all 73
-declaration names, both explicit axioms and the 25 original `sorry` holes.
-A hole produces an unfinished-proof diagnostic and adds no declaration to the
-environment. The test suite substitutes proofs in a separate in-memory copy to
-check all of the original statements, including the classical dependencies.
+Each `sorry` assumes a value of the type required at that position. You can
+use several in the same proof, and the checker still checks every surrounding
+expression. Add a type annotation when the checker cannot infer the type.
+Declarations that use `sorry` can be referenced later in the file.
+`dt check --axioms` reports `sorry` as an assumption for those declarations
+and their dependents.
+
+The migrated exercise file keeps all 73 declaration names, both explicit
+axioms and the 25 original `sorry` holes. The test suite also checks a copy
+with all holes filled, including the classical dependencies.
 [usercode.dt](usercode.dt)
 
 The migration preserves `Or.elim`, `False.elim` and `False.summon` as dotted

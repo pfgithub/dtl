@@ -121,6 +121,25 @@ class Client:
 
 
 class EditorTests(unittest.TestCase):
+    def test_sorry_keeps_proof_types_available(self):
+        c = Client()
+        self.addCleanup(c.close)
+        c.request("initialize", {"capabilities": {}})
+        source = """False: Prop = enum {}
+proof: False = {
+    first: False = sorry
+    -> sorry
+}
+use = proof
+"""
+        c.update(source)
+        self.assertEqual(c.diagnostics(), [])
+        hole = c.at("hover", source, source.index("sorry") + 1)
+        self.assertIn("sorry: False", hole["contents"]["value"])
+        ref = c.at("hover", source, source.rindex("proof") + 1)
+        self.assertIn("proof: False", ref["contents"]["value"])
+        self.assertIn("Source assumptions: `sorry`", ref["contents"]["value"])
+
     def test_incremental_edits_invalidate_dependent_diagnostics(self):
         c = Client()
         self.addCleanup(c.close)

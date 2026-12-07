@@ -13,7 +13,7 @@ from .formatter import format_source
 from .syntax import IDENT, KEYWORDS, PAIRS, Parser, SourceError, Token
 
 
-PRIMITIVES = sorted(KEYWORDS - {"sorry"})
+PRIMITIVES = sorted(KEYWORDS)
 LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 
 
@@ -228,7 +228,7 @@ class Server:
             text += "\n\nExplicit source axiom."
         if data and data["axioms"]:
             deps = ", ".join(f"`{source_names(name)}`" for name in data["axioms"])
-            text += f"\n\nSource axioms: {deps}"
+            text += f"\n\nSource assumptions: {deps}"
         if site and not data:
             enclosing = next((n for n in report.compilation.origins
                               if n and n.kind == "decl" and n.start <= start <= n.end), None)

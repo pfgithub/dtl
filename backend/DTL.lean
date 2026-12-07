@@ -43,6 +43,15 @@ inductive ProofSum (P Q : Prop) : Prop where
 private def expected (type : Option Expr) : TermElabM Expr :=
   type.getDM (throwError "an expected type is required; add a type annotation or ascription")
 
+-- Distinguish explicit DTL holes from Lean's error recovery and from one another.
+private axiom admitted (site : Nat) (type : Sort u) : type
+
+syntax (name := dtSorry) "dtSorry[" num "]" : term
+@[term_elab dtSorry] def elaborateSorry : TermElab := fun stx type => do
+  let `(dtSorry[ $site:num ]) := stx | throwUnsupportedSyntax
+  let t ← type.getDM mkFreshTypeMVar
+  return mkApp2 (mkConst ``admitted [← getLevel t]) (mkNatLit site.getNat) t
+
 private def typed (term : Syntax) (type : Expr) : TermElabM Expr :=
   elabTermEnsuringType term (some type) (catchExPostpone := false) (implicitLambda := false)
 
@@ -392,6 +401,8 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
   | .app .. =>
     let head := e.getAppFn
     let args := e.getAppArgs
+    if head.isConstOf ``admitted && args.size >= 2 then
+      return ← renderApp "sorry" (mkAppN head (args.extract 0 2)) (args.extract 2 args.size) fuel
     if [``ProofTuple.value, ``DataTuple.value, ``ProofPair.first, ``ProofPair.second,
         ``PSigma.fst, ``PSigma.snd].any head.isConstOf then
       let reduced ← whnf e
@@ -624,6 +635,9 @@ elab_rules : command
     let mut deps := #[]
     for a in ax do
       if a == ``Quot then continue
+      if a == ``admitted then
+        deps := deps.push "sorry"
+        continue
       unless permitted.contains a do throwError "unexpected backend axiom {a} in {name}"
       deps := deps.push (toString a)
     let info ← getConstInfo name

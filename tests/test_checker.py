@@ -55,13 +55,11 @@ class CheckerTests(unittest.TestCase):
         names = [node.args[0].text for node in declarations]
         self.assertEqual(len(names), 73)
         self.assertTrue({"Or.elim", "False.elim", "False.summon"}.issubset(names))
-        report = self.checker.check(source)
-        self.assertEqual(len(report.diagnostics), 25)
-        self.assertTrue(all(source[d.start:d.end] == "sorry" and "unfinished proof" in d.message
-                            for d in report.diagnostics))
-        self.assertEqual(len(report.checked), len(declarations) - 25)
+        checked = self.good(source)
+        self.assertEqual(set(checked), set(names))
         holes = {n.args[0].text for n in declarations if n.args[2].kind == "hole"}
         self.assertEqual(holes, PROOFS.keys())
+        self.assertTrue(all("sorry" in checked[name]["axioms"] for name in holes))
         for decl in reversed(declarations):
             name, _, value = decl.args
             if value.kind == "hole":
@@ -73,6 +71,35 @@ class CheckerTests(unittest.TestCase):
         self.assertIn("eq_subst", constructive)
         self.assertEqual(list(map(source_names, checked["not_forall"]["axioms"])), ["summon"])
         self.assertEqual(list(map(source_names, checked["double_negation_elim"]["axioms"])), ["summon"])
+
+    def test_sorry_checks_each_position_and_tracks_dependencies(self):
+        source = FAMILIES + """
+        Other: Type = enum { tag }
+        pair = <P: Prop> => (other: Other): (Flag, P) => {
+            flag: Flag = sorry
+            -> (flag, sorry)
+        }
+        reuse = <P: Prop> => pair<P>(.tag)
+        by_case = (flag: Flag): Flag => match flag {
+            .on => sorry
+            .off => sorry
+        }
+        infer_case = (flag: Flag) => match flag {
+            .on => sorry
+            .off => flag
+        }
+        id = <A: Type> => (x: A) => x
+        inferred: Flag = id(sorry)
+        """
+        data = self.good(source)
+        for name in ("pair", "reuse", "by_case", "infer_case", "inferred"):
+            self.assertEqual(data[name]["axioms"], ["sorry"])
+        self.assertEqual(data["id"]["axioms"], [])
+        self.bad(source + "bad: (Flag, Flag) = (sorry, (.tag as Other));", "type mismatch")
+        self.bad(source + "bad: Flag = { unused: Flag = sorry; -> missing };", "unknown name")
+        self.bad(source + "bad: Flag = match (.on as Flag) { .on => sorry };", "missing")
+        self.bad(source + "bad: Eq<Flag,sorry>(sorry) = .refl;", "constructor has type")
+        self.bad(source + "bad = sorry;", "failed to infer definition type")
 
     def test_newline_definitions_and_explicit_block_results(self):
         data = self.good(BOOL + """

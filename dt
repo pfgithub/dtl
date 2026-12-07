@@ -18,7 +18,7 @@ def main():
     check = commands.add_parser("check", help="kernel-check a single .dt file")
     check.add_argument("file", type=Path)
     check.add_argument("--types", action="store_true", help="print verified declaration types")
-    check.add_argument("--axioms", action="store_true", help="list transitive source axiom dependencies")
+    check.add_argument("--axioms", action="store_true", help="list transitive dependencies on axioms and sorry")
     check.add_argument("--dump-backend", action="store_true", help="print generated kernel input")
     fmt = commands.add_parser("fmt", help="format a single .dt file")
     fmt.add_argument("file", type=Path)

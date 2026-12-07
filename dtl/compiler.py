@@ -125,7 +125,7 @@ class Compiler:
                 name, level = args
                 return f"({name} {self.level(level)})" if level else name
             case "hole":
-                raise at(node, "unfinished proof: sorry")
+                return f"dtSorry[{node.start}]"
             case "arrow":
                 return self.arrow(node, scope, type_mode)
             case "tuple":
@@ -553,13 +553,6 @@ class Compiler:
             symbol = self.register(decl, "axiom")
             command = f"axiom {symbol.backend} : {ty}"
             self.axioms.append(symbol.backend)
-        elif value.kind == "hole":
-            if annotation:
-                ty = self.expr(annotation, {}, True)
-                # Verify the statement independently without making the hole available.
-                command = f"#check {ty}"
-                self.result.emit(command, decl)
-            raise at(value, "unfinished proof: sorry")
         else:
             ty = f" : {self.expr(annotation, {}, True)}" if annotation else ""
             val = self.checked(value, {}, is_sort(annotation))
