@@ -734,70 +734,73 @@ syntax "and" term "motive" "(" term ")" "{" dtArm* "}" : dtAux
 syntax (name := matchSyntax) "dtMatch[" term ("motive" "(" term ")")? dtArm* dtAux* "]" : term
 
 private partial def flattenPattern (pat : Term) (ty : Expr) : TermElabM (Array Term) := do
-  match pat with
-  | `(dtTypedPattern[ $p:term ; $t:term ]) =>
-    let t ← elabType t
-    if let some (left, right, a, b) ← sumParts ty then
-      let mut out := #[]
-      for (ctor, domain) in [(left, a), (right, b)] do
-        if ← isDefEq domain t then
-          for sub in ← flattenPattern p domain do
-            out := out.push (← `($(mkIdent ctor):ident $sub))
-      if out.isEmpty then throwError "typed pattern {t} matches no direct sum alternative of {ty}"
-      return out
-    unless ← isDefEq t ty do
-      throwError "pattern has type {t}, expected {ty}"
-    flattenPattern p ty
-  | `(dtTuplePattern[ $ps:term,* ]) =>
-    let components := ps.getElems
-    if let some (left, right, a, b) ← sumParts ty then
-      let mut out := #[]
-      for (ctor, domain) in [(left, a), (right, b)] do
-        if let some patterns ← attempt (boxedTuplePatterns components domain) then
-          for sub in patterns do
-            out := out.push (← `($(mkIdent ctor):ident $sub))
-      if out.isEmpty then throwError "tuple pattern matches no direct sum alternative of {← render ty}"
-      return out
-    boxedTuplePatterns components ty
-  | `(dtCtorPattern[ $tag:ident ; $start:num ; $stop:num ; $ps:term,* ]) =>
-    let ty ← whnf ty
-    let some family := ty.getAppFn.constName? | throwError "constructor pattern needs an inductive type"
-    let info ← getConstInfoInduct family
-    let name := family ++ tag.getId
-    unless userName family && info.ctors.contains name do throwError "unknown constructor for {ty}"
-    let ctor ← getConstInfoCtor name
-    unless ps.getElems.size == ctor.numFields do throwError "constructor pattern has wrong payload arity"
-    let applied ← specialized name (ty.getAppArgs.extract 0 info.numParams) ty
-    let types ← inferType applied
-    observe tag start.getNat stop.getNat types (some ty) (some name)
-    ctorPatterns (mkIdent name) ps.getElems.toList types #[]
-  | `(dtRecordPattern[ $parts:dtField,* ]) =>
-    let ty ← whnf ty
-    let some name := ty.getAppFn.constName? | throwError "record pattern needs a structure"
-    let env ← getEnv
-    let some keys := recordFields env name | throwError "expected a record pattern for {ty}"
-    let ctor := recordConstructor env name
-    let mut data : NameMap Term := {}
-    for part in parts.getElems do
-      let `(dtField| $id:ident $_:num $_:num := $pattern:term) := part | throwUnsupportedSyntax
-      unless keys.contains id.getId do throwErrorAt id "no such record field"
-      if (data.find? id.getId).isSome then throwErrorAt id "duplicate record pattern field"
-      data := data.insert id.getId pattern
-    let fields ← keys.mapM fun key => do
-      if let some pattern := data.find? key then return pattern
-      `(_)
-    let applied ← specialized ctor ty.getAppArgs ty
-    ctorPatterns (mkIdent ctor) fields.toList (← inferType applied) #[]
-  | _ => return #[pat]
+  if pat.raw.isIdent || pat.raw.getKind == ``Lean.Parser.Term.hole then return #[pat]
+  let some (left, right, a, b) ← sumParts ty | return ← flattenPayloadPattern pat ty
+  let annotation : Option (Term × Expr) ←
+    if let `(dtTypedPattern[ $p:term ; $t:term ]) := pat then
+      pure (some (p, ← elabType t))
+    else
+      pure none
+  let mut out := #[]
+  for (ctor, domain) in [(left, a), (right, b)] do
+    let patterns ← if let some (p, t) := annotation then
+      if ← isDefEq domain t then flattenPattern p domain else pure #[]
+    else do
+      -- Check the payload directly so a structural pattern selects a direct alternative.
+      pure ((← attempt (flattenPayloadPattern pat domain)).getD #[])
+    for sub in patterns do
+      out := out.push (← `($(mkIdent ctor):ident $sub))
+  if out.isEmpty then
+    if let some (_, t) := annotation then
+      throwError "typed pattern {t} matches no direct sum alternative of {ty}"
+    throwError "pattern matches no direct sum alternative of {← render ty}"
+  return out
 where
-  boxedTuplePatterns (ps : Array Term) (ty : Expr) : TermElabM (Array Term) := do
-    if ps.isEmpty then
-      unless (← whnf ty).getAppFn.isConstOf ``PUnit do throwError "unit pattern requires unit"
-      return #[← `(PUnit.unit)]
-    let (ctor, arity, payload) ← tupleMark ty
-    unless ← isDefEq arity (mkNatLit ps.size) do throwError "tuple pattern arity mismatch"
-    let c := mkIdent ctor
-    (← tuplePatterns ps.toList payload).mapM fun p => `($c:ident $p)
+  flattenPayloadPattern (pat : Term) (ty : Expr) : TermElabM (Array Term) := do
+    match pat with
+    | `(dtTypedPattern[ $p:term ; $t:term ]) =>
+      let t ← elabType t
+      unless ← isDefEq t ty do
+        throwError "pattern has type {t}, expected {ty}"
+      flattenPattern p ty
+    | `(dtTuplePattern[ $ps:term,* ]) =>
+      if ps.getElems.isEmpty then
+        unless (← whnf ty).getAppFn.isConstOf ``PUnit do throwError "unit pattern requires unit"
+        return #[← `(PUnit.unit)]
+      let (ctor, arity, payload) ← tupleMark ty
+      unless ← isDefEq arity (mkNatLit ps.getElems.size) do throwError "tuple pattern arity mismatch"
+      let c := mkIdent ctor
+      (← tuplePatterns ps.getElems.toList payload).mapM fun p => `($c:ident $p)
+    | `(dtCtorPattern[ $tag:ident ; $start:num ; $stop:num ; $ps:term,* ]) =>
+      let ty ← whnf ty
+      let some family := ty.getAppFn.constName? | throwError "constructor pattern needs an inductive type"
+      let info ← getConstInfoInduct family
+      let name := family ++ tag.getId
+      unless userName family && info.ctors.contains name do throwError "unknown constructor for {ty}"
+      let ctor ← getConstInfoCtor name
+      unless ps.getElems.size == ctor.numFields do throwError "constructor pattern has wrong payload arity"
+      let applied ← specialized name (ty.getAppArgs.extract 0 info.numParams) ty
+      let types ← inferType applied
+      observe tag start.getNat stop.getNat types (some ty) (some name)
+      ctorPatterns (mkIdent name) ps.getElems.toList types #[]
+    | `(dtRecordPattern[ $parts:dtField,* ]) =>
+      let ty ← whnf ty
+      let some name := ty.getAppFn.constName? | throwError "record pattern needs a structure"
+      let env ← getEnv
+      let some keys := recordFields env name | throwError "expected a record pattern for {ty}"
+      let ctor := recordConstructor env name
+      let mut data : NameMap Term := {}
+      for part in parts.getElems do
+        let `(dtField| $id:ident $_:num $_:num := $pattern:term) := part | throwUnsupportedSyntax
+        unless keys.contains id.getId do throwErrorAt id "no such record field"
+        if (data.find? id.getId).isSome then throwErrorAt id "duplicate record pattern field"
+        data := data.insert id.getId pattern
+      let fields ← keys.mapM fun key => do
+        if let some pattern := data.find? key then return pattern
+        `(_)
+      let applied ← specialized ctor ty.getAppArgs ty
+      ctorPatterns (mkIdent ctor) fields.toList (← inferType applied) #[]
+    | _ => return #[pat]
 
   ctorPatterns (ctor : Ident) (ps : List Term) (ty : Expr)
       (args : Array Term) : TermElabM (Array Term) := do

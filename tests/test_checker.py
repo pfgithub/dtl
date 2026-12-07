@@ -146,7 +146,7 @@ class CheckerTests(unittest.TestCase):
             ("bad = <P: Prop,Q: Prop,R: Prop> => (x: (P,Q) | (P,R)): P => match x { (p,q: Q) => p };",
              "missing"),
             ("bad = <P: Prop,Q: Prop,R: Prop> => (x: (P,Q) | (P,R)): P => match x { (p,q: P) => p };",
-             "tuple pattern matches no direct sum alternative"),
+             "pattern matches no direct sum alternative"),
             (BOOL + "bad = (x: Flag): Flag => match x { _ => .on, .on => .off };",
              "redundant|unreachable"),
             (BOOL + "bad = (.on: Flag) => .on;", "irrefutable"),
@@ -158,6 +158,32 @@ class CheckerTests(unittest.TestCase):
         for source, message in cases:
             with self.subTest(source=source):
                 self.bad(source, message)
+
+    def test_structural_sum_patterns(self):
+        self.good(FAMILIES + """
+        Other: Type = enum { tag }
+        Box = (A: Type): Type => struct { value: A }
+        Case = (A: Type): Type => enum { wrap: A }
+
+        from_record = (v: Box(Flag) | Box(Other)): Flag => match v {
+            { value: (f: Flag) } => f
+            { value: (x: Other) } => .off
+        }
+        record_left: Eq<Flag, .on>(from_record({ value: .on } as Box(Flag))) = .refl
+        record_right: Eq<Flag, .off>(from_record({ value: .tag } as Box(Other))) = .refl
+
+        from_constructor = (v: Case(Flag) | Case(Other)): Flag => match v {
+            .wrap(x: Other) => .off
+            .wrap(f: Flag) => f
+        }
+        constructor_left: Eq<Flag, .on>(from_constructor(.wrap(.on) as Case(Flag))) = .refl
+        constructor_right: Eq<Flag, .off>(from_constructor(.wrap(.tag) as Case(Other))) = .refl
+
+        all_records = (v: Box(Flag) | Box(Other)): Flag => match v {
+            { value: _ } => .on
+        }
+        whole_sum = (v: Flag | Other): Flag | Other => match v { whole => whole }
+        """)
 
     def test_quotient_boundaries(self):
         declarations = (FIXTURES / "quotients.dt").read_text().split("constant =")[0]
