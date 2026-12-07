@@ -185,6 +185,40 @@ class CheckerTests(unittest.TestCase):
         whole_sum = (v: Flag | Other): Flag | Other => match v { whole => whole }
         """)
 
+    def test_bare_sum_fallback_binding(self):
+        data = self.good("""
+        False: Prop = enum {}
+        Not = (P: Prop): Prop => struct { contradiction: P => False }
+        missing_middle: (P: Prop) => P | Not(P) = axiom
+        False.prove_anything = <P: Prop> => (h: False): P => match h {}
+
+        double_negation_elim = (P: Prop) => (not_not_p: Not(Not(P))) => {
+            p_or_not_p = missing_middle(P)
+            -> match p_or_not_p {
+                p: P => p
+                not_p => {
+                    false = not_not_p.contradiction(not_p)
+                    -> False.prove_anything(false)
+                }
+            }
+        }
+        keep_whole = (P: Prop, Q: Prop) => (v: P | Q): P | Q => match v {
+            p: P => p
+            whole => match whole { p: P => p, q: Q => q }
+        }
+        """)
+        proof = data["double_negation_elim"]
+        self.assertEqual(proof["type"], "(P: Prop) => Not(Not(P)) => P")
+        self.assertEqual(list(map(source_names, proof["axioms"])), ["missing_middle"])
+        self.bad(BOOL + """
+        Other: Type = enum { tag }
+        consume = (_: Other): Flag => .off
+        bad = (v: Flag | Other): Flag => match v {
+            .on => .on
+            fallback => consume(fallback)
+        }
+        """, "type mismatch")
+
     def test_quotient_boundaries(self):
         declarations = (FIXTURES / "quotients.dt").read_text().split("constant =")[0]
         cases = [

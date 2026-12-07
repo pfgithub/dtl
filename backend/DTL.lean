@@ -1141,11 +1141,25 @@ elab_rules : term
     for pat in ← flattenPattern pat ty do
       branches := branches.push (← `(matchAltExpr| | $pat => $rhs))
   let subjects := #[← `(matchDiscr| $subject:term)]
-  let term ← if let some m := mot then
-    `(match (motive := $m) $[$subjects],* with $branches:matchAlt*)
-  else
-    `(match $[$subjects],* with $branches:matchAlt*)
-  elabTermEnsuringType term type
+  let elaborate (alts : Array (TSyntax ``Parser.Term.matchAlt)) := do
+    let term ← if let some m := mot then
+      `(match (motive := $m) $[$subjects],* with $alts:matchAlt*)
+    else
+      `(match $[$subjects],* with $alts:matchAlt*)
+    elabTermEnsuringType term type
+  if cases.size > 1 && cases.back!.pattern.raw.isIdent then
+    if let some (left, right, _, _) := ← sumParts ty then
+      let tryArms alts := commitIfNoErrors? (withoutErrToSorry (withSynthesize (elaborate alts)))
+      if let some result ← tryArms branches then
+        return result
+      if let `(matchAltExpr| | $pat => $rhs) := branches.back! then
+        -- Lean's coverage check rejects a payload binding that leaves cases uncovered.
+        for ctor in [left, right] do
+          let alt ← `(matchAltExpr| | $(mkIdent ctor):ident $pat => $rhs)
+          let narrowed := branches.pop.push alt
+          if let some result ← tryArms narrowed then
+            return result
+  elaborate branches
 
 syntax "dtQuotient[" term ";" term "]" : term
 elab_rules : term
