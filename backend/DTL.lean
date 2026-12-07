@@ -749,13 +749,16 @@ private partial def flattenPattern (pat : Term) (ty : Expr) : TermElabM (Array T
       throwError "pattern has type {t}, expected {ty}"
     flattenPattern p ty
   | `(dtTuplePattern[ $ps:term,* ]) =>
-    if ps.getElems.isEmpty then
-      unless (← whnf ty).getAppFn.isConstOf ``PUnit do throwError "unit pattern requires unit"
-      return #[← `(PUnit.unit)]
-    let (ctor, arity, payload) ← tupleMark ty
-    unless ← isDefEq arity (mkNatLit ps.getElems.size) do throwError "tuple pattern arity mismatch"
-    let c := mkIdent ctor
-    (← tuplePatterns ps.getElems.toList payload).mapM fun p => `($c:ident $p)
+    let components := ps.getElems
+    if let some (left, right, a, b) ← sumParts ty then
+      let mut out := #[]
+      for (ctor, domain) in [(left, a), (right, b)] do
+        if let some patterns ← attempt (boxedTuplePatterns components domain) then
+          for sub in patterns do
+            out := out.push (← `($(mkIdent ctor):ident $sub))
+      if out.isEmpty then throwError "tuple pattern matches no direct sum alternative of {← render ty}"
+      return out
+    boxedTuplePatterns components ty
   | `(dtCtorPattern[ $tag:ident ; $start:num ; $stop:num ; $ps:term,* ]) =>
     let ty ← whnf ty
     let some family := ty.getAppFn.constName? | throwError "constructor pattern needs an inductive type"
@@ -787,6 +790,15 @@ private partial def flattenPattern (pat : Term) (ty : Expr) : TermElabM (Array T
     ctorPatterns (mkIdent ctor) fields.toList (← inferType applied) #[]
   | _ => return #[pat]
 where
+  boxedTuplePatterns (ps : Array Term) (ty : Expr) : TermElabM (Array Term) := do
+    if ps.isEmpty then
+      unless (← whnf ty).getAppFn.isConstOf ``PUnit do throwError "unit pattern requires unit"
+      return #[← `(PUnit.unit)]
+    let (ctor, arity, payload) ← tupleMark ty
+    unless ← isDefEq arity (mkNatLit ps.size) do throwError "tuple pattern arity mismatch"
+    let c := mkIdent ctor
+    (← tuplePatterns ps.toList payload).mapM fun p => `($c:ident $p)
+
   ctorPatterns (ctor : Ident) (ps : List Term) (ty : Expr)
       (args : Array Term) : TermElabM (Array Term) := do
     match ps with

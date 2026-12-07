@@ -32,6 +32,16 @@ or_distribute = <P: Prop, Q: Prop, R: Prop> =>
         q: Q => (p,q),
         r: R => (p,r),
     };
+And = (P: Prop, Q: Prop): Prop => (P, Q);
+Or = (P: Prop, Q: Prop): Prop => P | Q;
+distributivity = (P: Prop, Q: Prop, R: Prop):
+    Equiv<And(P, Or(Q, R)), Or(And(P, Q), And(P, R))> => {
+        forward: or_distribute,
+        backward: v => match v {
+            (p, q: Q) => (p, q)
+            (p, r: R) => (p, r)
+        },
+    };
 excluded_middle: <P: Prop> => P | Not<P> = axiom;
 de_morgan_and = <P: Prop,Q: Prop> => (n: Not<(P,Q)>): Not<P> | Not<Q> =>
     match (excluded_middle<P>,excluded_middle<Q>) {
