@@ -1,6 +1,16 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
 
+async function waitForDiagnostics(uri, predicate) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        if (predicate(vscode.languages.getDiagnostics(uri))) {
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    assert.fail(`Unexpected diagnostics: ${JSON.stringify(vscode.languages.getDiagnostics(uri))}`);
+}
+
 async function run() {
     const executable = process.env.DTL_SMOKE_DT;
     assert.ok(executable, 'DTL_SMOKE_DT must name the local checker executable');
@@ -42,6 +52,18 @@ async function run() {
     formatting.set(document.uri, edits);
     assert.ok(await vscode.workspace.applyEdit(formatting));
     assert.match(document.getText(), /block: P = \{\n  -> example\n\}/);
+
+    const proof = document.lineAt(1).text;
+    const line = document.lineAt(1).range;
+    const breakProof = new vscode.WorkspaceEdit();
+    breakProof.replace(document.uri, line, proof.replace('.intro', '.missing'));
+    assert.ok(await vscode.workspace.applyEdit(breakProof));
+    await waitForDiagnostics(document.uri, diagnostics =>
+        diagnostics.some(diagnostic => diagnostic.message.includes('unknown constructor')));
+    const repairProof = new vscode.WorkspaceEdit();
+    repairProof.replace(document.uri, document.lineAt(1).range, proof);
+    assert.ok(await vscode.workspace.applyEdit(repairProof));
+    await waitForDiagnostics(document.uri, diagnostics => diagnostics.length === 0);
     console.log("DTL extension smoke passed");
 }
 

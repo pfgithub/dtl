@@ -121,6 +121,39 @@ class Client:
 
 
 class EditorTests(unittest.TestCase):
+    def test_incremental_edits_invalidate_dependent_diagnostics(self):
+        c = Client()
+        self.addCleanup(c.close)
+        capabilities = c.request("initialize", {"capabilities": {}})["capabilities"]
+        self.assertEqual(capabilities["textDocumentSync"]["change"], 2)
+        source = "𝔽: Prop = enum { intro };\r\nproof: 𝔽 = .intro;\r\n"
+        c.update(source)
+        self.assertEqual(c.diagnostics(), [])
+
+        # The second range is relative to the text produced by the first change.
+        def edit(version, changes):
+            c.send("textDocument/didChange", {
+                "textDocument": {"uri": URI, "version": version},
+                "contentChanges": changes,
+            })
+
+        def span(line, start, end):
+            return {"start": {"line": line, "character": start},
+                    "end": {"line": line, "character": end}}
+
+        edit(2, [{"range": span(0, 0, 0), "text": "// 🐚\r\n"},
+                 {"range": span(1, 18, 23), "text": "other"}])
+        diagnostics = c.diagnostics(2)
+        self.assertEqual(len(diagnostics), 1, diagnostics)
+        self.assertIn("unknown constructor", diagnostics[0]["message"])
+        self.assertEqual(diagnostics[0]["range"], span(2, 12, 18))
+
+        edit(3, [{"range": span(2, 13, 18), "text": "other"}])
+        self.assertEqual(c.diagnostics(3), [])
+        repaired = "// 🐚\r\n" + source.replace("intro", "other")
+        definition = c.at("definition", repaired, repaired.index(".other") + 1)
+        self.assertEqual(definition["range"], span(1, 18, 23))
+
     def test_format_unsaved_document(self):
         c = Client()
         self.addCleanup(c.close)

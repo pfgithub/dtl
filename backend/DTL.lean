@@ -630,7 +630,11 @@ elab_rules : command
     let type ← Command.liftTermElabM do render info.type
     let payload := Json.mkObj [
       ("name", toJson (toString name)), ("type", toJson type), ("axioms", toJson deps)]
-    Command.liftIO <| IO.println ("DTL:" ++ payload.compress)
+    -- Keep audit results in the command snapshot when editing incrementally.
+    if dtl.editor.get (← getOptions) then
+      logInfo ("DTL:" ++ payload.compress)
+    else
+      Command.liftIO <| IO.println ("DTL:" ++ payload.compress)
 
 
 

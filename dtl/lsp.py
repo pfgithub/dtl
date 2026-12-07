@@ -7,30 +7,32 @@ import re
 import sys
 from threading import Lock, RLock, Timer
 
-from .checker import Analysis, BackendError, Checker, Diagnostic, source_names
+from .checker import Analysis, BackendError, Diagnostic, EditorChecker, source_names
 from .compiler import Compiler, global_name
 from .formatter import format_source
 from .syntax import IDENT, KEYWORDS, PAIRS, Parser, SourceError, Token
 
 
 PRIMITIVES = sorted(KEYWORDS - {"sorry"})
+LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 
 
 def position(text, offset):
     offset = min(max(offset, 0), len(text))
-    before = text.rfind("\n", 0, offset) + 1
-    return {"line": text.count("\n", 0, offset),
-            "character": len(text[before:offset].encode("utf-16-le")) // 2}
+    line = before = 0
+    for line, match in enumerate(LINE_BREAK.finditer(text, 0, offset), 1):
+        before = match.end()
+    return {"line": line, "character": len(text[before:offset].encode("utf-16-le")) // 2}
 
 
 def offset(text, pos):
-    line = character = i = 0
-    while line < pos["line"]:
-        next_line = text.find("\n", i)
-        if next_line < 0:
+    character = i = 0
+    breaks = LINE_BREAK.finditer(text)
+    for _ in range(pos["line"]):
+        match = next(breaks, None)
+        if match is None:
             return len(text)
-        i = next_line + 1
-        line += 1
+        i = match.end()
     while i < len(text) and text[i] not in "\r\n" and character < pos["character"]:
         character += 2 if ord(text[i]) > 0xffff else 1
         i += 1
@@ -39,6 +41,17 @@ def offset(text, pos):
 
 def range_at(text, start, end):
     return {"start": position(text, start), "end": position(text, end)}
+
+
+def apply_changes(text, changes):
+    for change in changes:
+        if span := change.get("range"):
+            start = offset(text, span["start"])
+            end = offset(text, span["end"])
+            text = text[:start] + change["text"] + text[end:]
+        else:
+            text = change["text"]
+    return text
 
 
 def contains(item, cursor):
@@ -67,11 +80,11 @@ class Server:
     def __init__(self, reader, writer, checker=None):
         self.reader = reader
         self.writer = writer
-        self.checker = checker or Checker()
+        self.checker = checker or EditorChecker()
         self.documents = {}
         self.state = RLock()
         self.output = Lock()
-        self.executor = ThreadPoolExecutor(max_workers=2)
+        self.executor = ThreadPoolExecutor(max_workers=1)
         self.shutdown_requested = False
         self.exiting = False
 
@@ -117,7 +130,7 @@ class Server:
                 self.supersede(old)
             current = Document(text, version)
             self.documents[uri] = current
-            current.timer = Timer(0.12, self.start, args=(uri, current))
+            current.timer = Timer(0.075, self.start, args=(uri, current))
             current.timer.daemon = True
             current.timer.start()
 
@@ -127,8 +140,11 @@ class Server:
                 self.executor.submit(self.analyze, uri, document)
 
     def analyze(self, uri, document):
+        with self.state:
+            if self.documents.get(uri) is not document or self.exiting:
+                return
         try:
-            report = self.checker.check(document.text, editor=True)
+            report = self.checker.check(document.text, editor=True, document=uri)
         except (BackendError, OSError, ValueError) as exc:
             report = Analysis(Compiler(document.text, editor=True).compile())
             report.diagnostics.append(Diagnostic(0, 0, str(exc)))
@@ -146,6 +162,11 @@ class Server:
             self.respond(req, method, params, uri, document)
 
     def respond(self, req, method, params, uri, document):
+        with self.state:
+            if self.documents.get(uri) is not document or self.exiting:
+                if not self.exiting:
+                    self.error(req, -32801, "The document changed")
+                return
         cursor = offset(document.text, params["position"])
         if method == "textDocument/completion":
             result = self.complete(document, cursor)
@@ -295,7 +316,7 @@ class Server:
         params = message.get("params") or {}
         if method == "initialize":
             self.reply(req, {"serverInfo": {"name": "DTL"},
-                            "capabilities": {"textDocumentSync": {"openClose": True, "change": 1},
+                            "capabilities": {"textDocumentSync": {"openClose": True, "change": 2},
                                              "positionEncoding": "utf-16", "hoverProvider": True,
                                              "documentFormattingProvider": True,
                                              "definitionProvider": True,
@@ -307,12 +328,17 @@ class Server:
             self.reply(req, None)
         elif method == "exit":
             self.exiting = True
-        elif method in ("textDocument/didOpen", "textDocument/didChange"):
-            opened = method.endswith("didOpen")
+        elif method == "textDocument/didOpen":
             doc = params["textDocument"]
+            self.update(doc["uri"], doc["version"], doc["text"])
+        elif method == "textDocument/didChange":
+            doc = params["textDocument"]
+            uri, version = doc["uri"], doc["version"]
             changes = params.get("contentChanges", [])
-            if opened or changes:
-                self.update(doc["uri"], doc["version"], doc["text"] if opened else changes[-1]["text"])
+            with self.state:
+                current = self.documents.get(uri)
+                if current is not None and version > current.version and changes:
+                    self.update(uri, version, apply_changes(current.text, changes))
         elif method == "textDocument/didClose":
             uri = params["textDocument"]["uri"]
             with self.state:
@@ -362,6 +388,8 @@ class Server:
                     if doc.timer:
                         doc.timer.cancel()
             self.executor.shutdown(cancel_futures=True)
+            if isinstance(self.checker, EditorChecker):
+                self.checker.close()
         return 0 if self.shutdown_requested else 1
 
 
