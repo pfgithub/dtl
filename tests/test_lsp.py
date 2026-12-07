@@ -121,6 +121,21 @@ class Client:
 
 
 class EditorTests(unittest.TestCase):
+    def test_format_unsaved_document(self):
+        c = Client()
+        self.addCleanup(c.close)
+        capabilities = c.request("initialize", {"capabilities": {}})["capabilities"]
+        self.assertTrue(capabilities["documentFormattingProvider"])
+        params = {"textDocument": {"uri": URI}, "options": {"tabSize": 4, "insertSpaces": False}}
+        source = "exercise= {\n -> sorry\n} // 🐚"
+        c.update(source)
+        self.assertEqual(c.request("textDocument/formatting", params), [{
+            "range": {"start": {"line": 0, "character": 0}, "end": position(source, len(source))},
+            "newText": "exercise = {\n\t-> sorry\n} // 🐚\n",
+        }])
+        c.update("exercise = { ->", 2)
+        self.assertEqual(c.request("textDocument/formatting", params), [])
+
     def test_interactive_document_lifecycle(self):
         c = Client()
         self.addCleanup(c.close)

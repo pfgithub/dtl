@@ -37,6 +37,7 @@ test('DTL grammar highlights nested angles, Unicode comments and dependent forms
         'open = Exists<A,',
         '    predicate => predicate;',
         'after: Type = 12;',
+        'block = { value = after; -> value }',
     ];
     let state = textmate.INITIAL;
     const results = source.map(line => {
@@ -62,5 +63,6 @@ test('DTL grammar highlights nested angles, Unicode comments and dependent forms
     has(4, 'refl', 'entity.name.tag.constructor.dtl');
     has(8, 'after', 'entity.name.function.dtl');
     has(8, '12', 'invalid.illegal.number.dtl');
+    has(9, '->', 'keyword.control.return.dtl');
     assert.ok(!tokenAt(source[8], results[8], 'after').includes('meta.implicit.dtl'));
 });

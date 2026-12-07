@@ -74,6 +74,29 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(list(map(source_names, checked["not_forall"]["axioms"])), ["summon"])
         self.assertEqual(list(map(source_names, checked["double_negation_elim"]["axioms"])), ["summon"])
 
+    def test_newline_definitions_and_explicit_block_results(self):
+        data = self.good(BOOL + """
+        Empty: Type = struct {}
+        empty: Empty = {}
+        unit_value: () = { -> () }
+        typed_pattern = {
+            (flag: Flag) = .on
+            -> flag
+        }
+        flip = (flag: Flag): Flag => match flag {
+            .on => { -> .off }
+            .off => .on
+        }
+        run = (flag: Flag): Flag => {
+            (first, second) = (flag, flag)
+            first: Flag = flip(second)
+            -> first
+        }
+        value = run(.on)
+        """)
+        self.assertEqual(data["value"]["type"], "Flag")
+        self.bad("bad = {}", "empty braces require a record type")
+
     def test_name_isolation_and_surface_rejections(self):
         for name in ("True", "False", "Nat", "Eq", "Classical", "PSigma", "sorryAx"):
             with self.subTest(name=name):

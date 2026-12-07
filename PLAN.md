@@ -97,7 +97,7 @@ compose = <P: Prop, Q: Prop, R: Prop> =>
 
 A dependent function `(a: A) => P(a)` binds `a` in the output type. `(a: A, b: B(a)) => C(a,b)` has one dependent tuple as input, whose components are in scope in the result; lower to a Pi over the tuple, with dependent projections substituted, or a semantically equivalent encoding. Keep the source distinction between one tuple input and successive functions even if some backend declarations use telescopes. An explicit lambda result annotation `(pattern): Result => body` is checked, not a cast.
 
-Blocks contain `let pattern [: type] = expr;` and a final expression. A block without a result yields unit. No mutation, arbitrary recursive self-reference, effects or early return. Recursion is provided through inductive elimination (§9). A checked type ascription `expr as T` checks against `T`, then synthesizes `T`. It is never an unchecked cast.
+Blocks contain local definitions of the form `pattern [: type] = expr` and end with an explicit result `-> expr`. Use `-> ()` to yield unit. Block results are local to their enclosing block. No mutation, arbitrary recursive self-reference, effects or early return. Recursion is provided through inductive elimination (§9). A checked type ascription `expr as T` checks against `T`, then synthesizes `T`. It is never an unchecked cast.
 
 ## 5. Tuples and dependent tuples
 
@@ -416,10 +416,12 @@ Also validate the other original exercises: both directions of distributivity, e
 Grammar sketch (not a mandatory parser implementation):
 
 ```text
-file          := (declaration | mutualGroup | universeDecl)* EOF
-declaration   := ident (':' typeExpr)? '=' expr ';'
-mutualGroup   := 'mutual' '{' declaration+ '}'
-universeDecl  := 'universe' ident (',' ident)* ';'
+file          := (declaration | mutualGroup | universeDecl separated by statementSep)* EOF
+statementSep  := newline | ';'
+declaration   := ident (':' typeExpr)? '=' expr
+mutualGroup   := 'mutual' '{' (declaration separated by statementSep)+ '}'
+universeDecl  := 'universe' ident (',' ident)*
+block         := '{' (pattern (':' typeExpr)? '=' expr statementSep)* '->' expr '}'
 arrow         := arrowHead (':' resultType)? '=>' expr  // right associative
 arrowHead     := patternOrType | '<' binderOrPatternList '>'
 union         := tighterExpr ('|' tighterExpr)*         // left associative
@@ -431,7 +433,7 @@ match         := 'match' expr motive? arms supplementary*
 motive        := 'motive' '(' expr ')'
 arm           := pattern ('with' '(' patternList ')')? '=>' expr
 respectArm    := 'respect' '(' patternList ')' '=>' expr
-arms          := '{' (arm | respectArm separated by commas)* '}'
+arms          := '{' (arm | respectArm separated by commas or newlines)* '}'
 supplementary := 'and' familyExpr motive arms
 ascription    := expr 'as' typeExpr
 ```
@@ -440,7 +442,7 @@ ascription    := expr 'as' typeExpr
 
 **Arrow resolution:** a type position or expected universe selects Pi formation; a valid binder pattern in an expected function value position selects lambda. In inferred value bindings, prefer lambda for syntactically valid binding patterns and require enough input annotations. A lambda can return types (predicate); do not decide from the body's result alone. An ambiguous type-valued alias requires universe annotation. Explicit `(pattern): Result => body` / `<binders>: Result => body` annotations delimit the result before the next unparenthesized top-level arrow; parenthesize function result types when necessary. Type-position arrows include the entire right-associated type. Nominal parameter prefix followed by `enum`/`struct` is recognized as a declaration-form expression, including `enum (indices): Sort` when indexed. This avoids mistaking it for an ordinary lambda creating types dynamically.
 
-**Parsing details:** tuple/grouping nodes are shared; typed patterns bind left-to-right. `{ field: expr }` is a record literal, `{ let ...; expr }` a block; empty braces use expected record type or default to a block. `match` scrutinee parsing stops before `motive` or its arm block; supplementary blocks are part of the same match. Allow trailing commas in groups, tuples, record/enum lists and arms. `as` binds more tightly than `|` and `=>`; parenthesize complex ascribed types. Typed patterns and explicit result annotations reserve a top-level `=>` as their delimiter. Angle applications are ordinary postfix implicit applications, except universe formation syntax; no comparison/arithmetic ambiguity. No namespace token, declaration generic suffix, numeric term token, or qualified-name syntax. An identifier's spelling does not grant logical powers.
+**Parsing details**. Tuple/grouping nodes are shared and typed patterns bind left-to-right. `{ field: expr }` is a record literal and `{ name: Type = value; -> name }` is a block. Empty braces require an expected record type. The `match` scrutinee ends before `motive` or the arm block. Supplementary blocks belong to the same match. Allow trailing commas in groups, tuples, record and enum lists, and arms. A newline can separate list items and definitions. It continues the expression after an operator that requires a right operand. Indentation informs delimiter diagnostics. `as` binds more tightly than `|` and `=>`. Parenthesize complex ascribed types. Typed patterns and explicit result annotations reserve a top-level `=>` as their delimiter. Angle applications are ordinary postfix implicit applications except in universe formation syntax. The language has no namespace token, declaration generic suffix, or numeric term token. An identifier's spelling does not grant logical powers.
 
 **Elaboration:** implement bidirectional inference/checking, scoped metavariables, capture-avoiding substitution, occurs checks, reduction as needed and unification using definitional equality. Maintain rigid abstract parameter contexts; speculate on sum injections with transactional constraints. Resolve contextual constructor names only against expected types or other actual constraints. Check tuple component dependencies left-to-right. Translate matches into checked recursors, respecting all motive/minor-premise signatures, coverage, positivity, and elimination restrictions. Do not use the backend's standard-library proof search or automatically select axioms. Maintain original declaration/constructor names for diagnostics and type printing. Allow a backend-term dump to aid debugging without exposing a recursor syntax to source programs.
 
@@ -534,7 +536,7 @@ Deliver a VS Code extension specifically for this language, with syntax highligh
 ### 16.1 Extension and syntax highlighting
 
 - Register the language ID, file extension, language configuration and a TextMate grammar. Highlight source immediately, without waiting for a language server or a successful type check. Use standard theme-compatible scopes rather than hard-coded colors.
-- Cover the actual lexer and grammar: comments, identifiers, `Prop`, `Type`, `Sort`, `universe`, `enum`, `struct`, `mutual`, `match`, `motive`, `with`, `and`, `respect`, `quotient`, `axiom`, `let`, `as`, arrows, union separators, implicit binders/applications, contextual constructor tags, fields, tuple delimiters and universe levels. Distinguish declaration names and binder/constructor/field names where lexical context permits. Treat decimal numerals as valid only in level syntax; do not borrow TypeScript's unrelated keywords, literals or operators.
+- Highlight comments, identifiers, `Prop`, `Type`, `Sort`, `universe`, `enum`, `struct`, `mutual`, `match`, `motive`, `with`, `and`, `respect`, `quotient`, `axiom`, `as`, arrows, `->` block results, union separators, implicit binders and applications, contextual constructor tags, fields, tuple delimiters and universe levels. Distinguish declaration, binder, constructor and field names where lexical context permits. Treat decimal numerals as valid only in level syntax.
 - Configure comment toggling, bracket matching and sensible auto-closing/indentation. Angle brackets must work with nested implicit arguments and `=>`; do not treat the arrow's `>` as a closing angle bracket. Highlight incomplete or invalid source without losing the rest of the file. Semantic tokens are optional; if supplied, derive them from the compiler's resolved symbols, not a separate type system.
 
 ### 16.2 Architecture and document lifecycle
@@ -567,5 +569,5 @@ Use automated grammar/tokenization tests and LSP integration tests against the r
 - Editing a valid proof to contain the wrong witness or an ambiguous injection publishes a diagnostic; correcting the unsaved buffer clears it. Rapid edits do not publish old results. Unicode comments before a symbol do not shift hover/definition ranges. Two open files remain semantically isolated.
 - CLI and editor agree on valid and invalid complete documents and use the same trusted checker; incomplete buffers never create accepted declarations by means of placeholders.
 
-Deliver extension source, grammar and configuration files, language-server source or shared compiler integration, automated tests, reproducible local build/package instructions, and a `.vsix` that can be installed without publishing to the Marketplace. Include instructions for running the extension in VS Code's Extension Development Host and for configuring a locally built server. Marketplace publishing, cross-file navigation, formatting, rename, semantic tokens, code actions, inlay hints and a dedicated proof-goal panel are outside the required scope.
+Deliver extension source, grammar and configuration files, language-server source or shared compiler integration, automated tests, reproducible local build/package instructions, and a `.vsix` that can be installed without publishing to the Marketplace. Include instructions for running the extension in VS Code's Extension Development Host and for configuring a locally built server. Use the shared source formatter for Format Document. Marketplace publishing, cross-file navigation, rename, semantic tokens, code actions, inlay hints and a dedicated proof-goal panel are outside the required scope.
 

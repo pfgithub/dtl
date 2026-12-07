@@ -3,10 +3,13 @@
 
 import argparse
 from pathlib import Path
+import re
 import sys
 
 from dtl.checker import BackendError, Checker, source_names
 from dtl.compiler import Compiler
+from dtl.formatter import format_source
+from dtl.syntax import SourceError
 
 
 def main():
@@ -17,12 +20,17 @@ def main():
     check.add_argument("--types", action="store_true", help="print verified declaration types")
     check.add_argument("--axioms", action="store_true", help="list transitive source axiom dependencies")
     check.add_argument("--dump-backend", action="store_true", help="print generated kernel input")
+    fmt = commands.add_parser("fmt", help="format a single .dt file")
+    fmt.add_argument("file", type=Path)
+    fmt.add_argument("--write", action="store_true", help="replace the file with the formatted text")
     lsp = commands.add_parser("lsp", help="start the language server over stdio")
     lsp.add_argument("--stdio", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.command == "lsp":
         from dtl.lsp import serve
         return serve()
+    if args.command == "fmt":
+        return format_file(args.file, args.write)
     try:
         source = args.file.read_text(encoding="utf-8")
         if args.dump_backend:
@@ -42,6 +50,27 @@ def main():
         if args.axioms:
             print(f"{shown}: {', '.join(map(source_names, data['axioms'])) or '(none)'}")
     return bool(report.diagnostics)
+
+
+def format_file(path, write):
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            source = stream.read()
+        formatted = format_source(source)
+        if write:
+            if formatted != source:
+                with path.open("w", encoding="utf-8", newline="") as stream:
+                    stream.write(formatted)
+        else:
+            print(formatted, end="")
+    except SourceError as exc:
+        lines = re.split(r"\r\n|[\r\n]", source[:exc.start])
+        print(f"{path}:{len(lines)}:{len(lines[-1]) + 1}: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, UnicodeError) as exc:
+        print(f"{path}: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

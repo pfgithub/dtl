@@ -9,7 +9,8 @@ from threading import Lock, RLock, Timer
 
 from .checker import Analysis, BackendError, Checker, Diagnostic, source_names
 from .compiler import Compiler, global_name
-from .syntax import IDENT, KEYWORDS, Token
+from .formatter import format_source
+from .syntax import IDENT, KEYWORDS, PAIRS, Parser, SourceError, Token
 
 
 PRIMITIVES = sorted(KEYWORDS - {"sorry"})
@@ -258,7 +259,7 @@ class Server:
                        and any(k == "field" for _, k in s["members"])), None)
         if record:
             prefix = text[record["start"]:cursor]
-            if re.search(r"(?:\{|,)\s*\w*$", prefix):
+            if re.search(r"(?:\{|,|\n)\s*\w*$", prefix):
                 existing = set(re.findall(rf"({IDENT})\s*:", text[record["start"]:record["end"]]))
                 return [dict(source_item(name, 5), insertText=f"{name}: ")
                         for name, kind in record["members"] if kind == "field" and name not in existing]
@@ -296,6 +297,7 @@ class Server:
             self.reply(req, {"serverInfo": {"name": "DTL"},
                             "capabilities": {"textDocumentSync": {"openClose": True, "change": 1},
                                              "positionEncoding": "utf-16", "hoverProvider": True,
+                                             "documentFormattingProvider": True,
                                              "definitionProvider": True,
                                              "completionProvider": {"triggerCharacters": ["."]}}})
         elif method == "initialized":
@@ -321,6 +323,21 @@ class Server:
             with self.state:
                 for doc in self.documents.values():
                     doc.requests[:] = [p for p in doc.requests if p[0] != params["id"]]
+        elif method == "textDocument/formatting":
+            with self.state:
+                doc = self.documents.get(params["textDocument"]["uri"])
+            edits = []
+            if doc is not None:
+                options = params.get("options", {})
+                indent = " " * options.get("tabSize", 2) if options.get("insertSpaces", True) else "\t"
+                try:
+                    formatted = format_source(doc.text, indent)
+                except SourceError:
+                    pass
+                else:
+                    if formatted != doc.text:
+                        edits.append({"range": range_at(doc.text, 0, len(doc.text)), "newText": formatted})
+            self.reply(req, edits)
         elif method in ("textDocument/hover", "textDocument/completion", "textDocument/definition"):
             uri = params["textDocument"]["uri"]
             with self.state:
@@ -349,17 +366,13 @@ class Server:
 
 
 def close_context(text):
-    from .syntax import lex
-
-    pairs = {"(": ")", "{": "}", "<": ">"}
-    closes = set(pairs.values())
-    stack = []
-    for token in lex(text):
-        if token.text in pairs:
-            stack.append(pairs[token.text])
-        elif token.text in closes and stack and token.text == stack[-1]:
-            stack.pop()
-    return text + "".join(reversed(stack)) + (";" if not text.rstrip().endswith(";") else "")
+    enclosing = Parser(text).layout.enclosing
+    closers = []
+    start = len(text)
+    while (opening := enclosing.get(start)) is not None:
+        closers.append(PAIRS[opening.text])
+        start = opening.start
+    return text + "".join(closers)
 
 
 def serve():

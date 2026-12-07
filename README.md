@@ -36,6 +36,37 @@ source names. A dotted declaration must follow its nominal prefix. These names
 are ordinary file bindings. A local receiver with the same spelling takes
 precedence in a projection.
 
+## Blocks and formatting
+
+File-level and local definitions use `name [: Type] = expression`. A block
+can destructure values in local definitions and ends with `-> expression`.
+Use `{ -> () }` for a unit-valued block and `{}` for an empty record literal.
+An expression-bodied function still uses `=> expression`.
+
+```dtl
+Flag: Type = enum { off, on }
+
+flip = (flag: Flag): Flag => {
+  result: Flag = match flag {
+    .off => .on
+    .on => .off
+  }
+  -> result
+}
+```
+
+Newlines separate definitions and list items. Semicolons still separate
+definitions on one line, and commas separate list items on one line. Write
+`(x,)` for a singleton tuple. A line break after an operator that needs a
+right operand, such as `=` or `=>`, continues the expression. Indentation
+helps locate delimiter errors. Brackets and separators determine grouping.
+
+Run `./dt fmt file.dt` to print formatted source or add `--write` to update
+the file. **Format Document** in VS Code uses the same formatter on the
+current buffer. Multiline groups use a fixed indent and place the closing
+delimiter at the opening line's indent. Formatting preserves comments and
+works with unfinished proofs such as `sorry`. A syntax error prevents edits.
+
 ## Tests
 
 ```sh

@@ -647,7 +647,7 @@ syntax (name := emptySyntax) "dtEmpty[" num ";" num "]" : term
         let ty ← inferType x
         if ← isDefEq ty t then return x
         throwError "record literal is missing fields"
-  return Lean.mkConst ``PUnit.unit [.succ .zero]
+  throwError "empty braces require a record type. Use an explicit block result such as '-> ()' for unit."
 
 private partial def foldPair (xs : Array Expr) (idx : Nat) : MetaM Expr := do
   let domain ← inferType xs[idx]!

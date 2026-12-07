@@ -49,9 +49,9 @@ implies_trans = (P: Prop) => (Q: Prop) => (R: Prop) =>
         p => q_implies_r(p_implies_q(p));
 
 modus_ponens = (P: Prop) => (Q: Prop) => (and_p_pimpliesq: And(P)(P => Q)): Q => {
-    let p = and_p_pimpliesq.left;
-    let p_implies_q = and_p_pimpliesq.right;
-    p_implies_q(p)
+    p = and_p_pimpliesq.left
+    p_implies_q = and_p_pimpliesq.right
+    -> p_implies_q(p)
 };
 
 curry = (P: Prop) => (Q: Prop) => (R: Prop) =>
@@ -153,24 +153,24 @@ summon: (P: Prop) => Or(P)(Not(P)) = axiom;
 False.summon = <P: Prop> => (h: False): P => match h {};
 
 double_negation_elim = (P: Prop) => (not_not_p: Not(Not(P))): P => {
-    let p_or_not_p = summon(P);
-    match p_or_not_p {
+    p_or_not_p = summon(P)
+    -> match p_or_not_p {
         .left(p) => p,
         .right(not_p) => {
-            let false = not_not_p.proves_false(not_p);
-            False.summon(false)
+            false = not_not_p.proves_false(not_p)
+            -> False.summon(false)
         },
     }
 };
 
 de_morgan_and = (P: Prop) => (Q: Prop) => (not_and_pq: Not(And(P)(Q))): Or(Not(P))(Not(Q)) => {
-    let p_or_not_p = summon(P);
-    let q_or_not_q = summon(Q);
-    match q_or_not_q {
+    p_or_not_p = summon(P)
+    q_or_not_q = summon(Q)
+    -> match q_or_not_q {
         .left(q) => match p_or_not_p {
             .left(p) => {
-                let false = not_and_pq.proves_false({ left: p, right: q });
-                False.summon(false)
+                false = not_and_pq.proves_false({ left: p, right: q })
+                -> False.summon(false)
             },
             .right(not_p) => .left(not_p),
         },

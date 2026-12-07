@@ -320,14 +320,15 @@ class Compiler:
             for token, sub in pattern.args[0]:
                 out.extend(self.bind_pattern(sub, f"dtProjection[{value}; {member(token.text)}; {token.start}; {token.end}]", scope))
             return out
-        raise at(pattern, "lambda and let inputs must be irrefutable patterns")
+        raise at(pattern, "lambda and definition inputs must be irrefutable patterns")
 
     def block(self, args, scope):
         bindings, body = args
         scope = scope.copy()
         lets = []
-        for pattern, value in bindings:
-            pat, ty = self.parts(pattern)
+        for pat, ty, value in bindings:
+            if ty is None:
+                pat, ty = self.parts(pat)
             checked = self.checked(value, scope, is_sort(ty))
             if ty:
                 checked = f"({checked} : {self.expr(ty, scope, True)})"
@@ -337,7 +338,7 @@ class Compiler:
                 temp = self.fresh()
                 lets.append((temp, checked))
                 lets.extend(self.bind_pattern(pat, temp, scope))
-        return self.lets(lets, self.bind_info(self.checked(body, scope) if body else "dtUnit", scope, {}))
+        return self.lets(lets, self.bind_info(self.checked(body, scope), scope, {}))
 
     def record(self, node, scope):
         seen = set()

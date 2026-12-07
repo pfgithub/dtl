@@ -1,6 +1,7 @@
-"""Tokens and a source-spanned recursive-descent parser for DTL."""
+"""Lossless scanning and source-spanned recursive descent for DTL."""
 
 from dataclasses import dataclass
+from functools import cached_property
 import re
 
 
@@ -19,6 +20,13 @@ class Node:
     args: tuple
 
 
+@dataclass
+class DelimiterLayout:
+    multiline_openers: set
+    multiline_closers: set
+    enclosing: dict
+
+
 class SourceError(Exception):
     def __init__(self, message, start, end=None):
         super().__init__(message)
@@ -29,22 +37,53 @@ class SourceError(Exception):
 IDENT = r"(?:[^\W\d]|_)(?:\w)*"
 KEYWORDS = frozenset("""
     Prop Type Sort universe enum struct mutual match motive with and respect
-    quotient axiom let as sorry
+    quotient axiom as sorry
 """.split())
-TOKEN = re.compile(rf"//[^\n]*|\s+|=>|{IDENT}|[0-9]+|[(){{}}<>.,:;=|@]|.", re.UNICODE)
+NEWLINE = "\n"
+PAIRS = {"(": ")", "{": "}", "<": ">"}
+CLOSERS = frozenset(PAIRS.values())
+TOKEN = re.compile(rf"//[^\r\n]*|\r\n|[\r\n]|[^\S\r\n]+|=>|->|{IDENT}|[0-9]+|.", re.UNICODE)
 
 
-def lex(source):
-    return [
-        Token(m[0], m.start(), m.end()) for m in TOKEN.finditer(source)
-        if not m[0].isspace() and not m[0].startswith("//")
-    ] + [Token("", len(source), len(source))]
+def scan(source):
+    return [Token(m[0], m.start(), m.end()) for m in TOKEN.finditer(source)]
+
+
+def syntax_tokens(tokens, size):
+    for token in tokens:
+        if token.text.startswith(("\r", "\n")):
+            yield Token(NEWLINE, token.start, token.end)
+        elif not token.text.isspace() and not token.text.startswith("//"):
+            yield token
+    yield Token("", size, size)
 
 
 class Parser:
     def __init__(self, source):
-        self.tokens = lex(source)
+        self.source = source
+        self.source_tokens = scan(source)
+        self.tokens = list(syntax_tokens(self.source_tokens, len(source)))
         self.i = 0
+
+    @cached_property
+    def layout(self):
+        """Index concrete delimiter groups and their parents, independent of indentation."""
+        layout = DelimiterLayout(set(), set(), {})
+        stack = []
+        line = 0
+        for token in self.tokens:
+            if stack:
+                layout.enclosing[token.start] = stack[-1][0]
+            if token.text in PAIRS:
+                stack.append((token, line))
+            elif stack and PAIRS[stack[-1][0].text] == token.text:
+                opening, first_line = stack.pop()
+                if line != first_line:
+                    layout.multiline_openers.add(opening.start)
+                    layout.multiline_closers.add(token.start)
+            elif token.text == NEWLINE:
+                line += 1
+        return layout
 
     @property
     def token(self):
@@ -65,8 +104,38 @@ class Parser:
 
     def need(self, text):
         if not self.at(text):
+            if text in CLOSERS:
+                self.missing_close(text)
             self.fail(f"expected {text!r}")
         return self.take()
+
+    def newlines(self):
+        start = self.i
+        while self.accept(NEWLINE):
+            pass
+        return self.i != start
+
+    def accept_after_lines(self, text):
+        start = self.i
+        self.newlines()
+        if token := self.accept(text):
+            return token
+        self.i = start
+        return None
+
+    def missing_close(self, closing):
+        opening = self.layout.enclosing.get(self.token.start)
+        if opening is None or PAIRS[opening.text] != closing:
+            self.fail(f"expected {closing!r}")
+        prefix = re.split(r"\r\n|[\r\n]", self.source[:opening.start])
+        message = (f"expected {closing!r} to close {opening.text!r} "
+                   f"from line {len(prefix)}, column {len(prefix[-1]) + 1}")
+        if self.token.text in CLOSERS:
+            current = re.split(r"\r\n|[\r\n]", self.source[:self.token.start])[-1]
+            indent = re.match(r"[ \t]*", prefix[-1]).group()
+            if not current.strip(" \t") and current != indent:
+                message += f" (check the indentation of {self.token.text!r})"
+        self.fail(message)
 
     def fail(self, message):
         raise SourceError(message, self.token.start, self.token.end)
@@ -80,44 +149,80 @@ class Parser:
     def node(self, kind, start, *args):
         return Node(kind, start, self.tokens[self.i - 1].end, args)
 
-    def series(self, closing, item):
-        values = []
-        trailing = False
-        while not self.at(closing):
+    def series(self, closing, item, first=()):
+        values = list(first)
+        if not values:
+            self.newlines()
+            if self.accept(closing):
+                return (), False
+            if self.token.text in CLOSERS or not self.token.text:
+                self.missing_close(closing)
             values.append(item())
-            trailing = bool(self.accept(","))
-            if not trailing:
-                break
-        self.need(closing)
-        return tuple(values), trailing
+        while True:
+            comma = bool(self.accept(","))
+            newline = self.newlines()
+            if self.accept(closing):
+                return tuple(values), comma
+            if not (comma or newline) or self.token.text in CLOSERS or not self.token.text:
+                self.missing_close(closing)
+            values.append(item())
+
+    def statement_end(self, closing=""):
+        if self.accept(";"):
+            self.newlines()
+        elif not self.newlines() and not self.at(closing):
+            self.fail("expected a newline or ';'")
+
+    def recover(self, origin):
+        stack = []
+        failure = self.i
+        self.i = origin
+        while self.token.text:
+            text = self.take().text
+            if text in PAIRS:
+                stack.append(PAIRS[text])
+            elif stack and text == stack[-1]:
+                stack.pop()
+            if self.i > failure and not stack and text in (";", NEWLINE):
+                return
 
     def file(self):
         items, errors = [], []
+        self.newlines()
         while self.token.text:
             origin = self.i
             try:
                 if token := self.accept("universe"):
-                    names, _ = self.series(";", self.name)
-                    if not names:
-                        raise SourceError("expected a universe name", token.start)
-                    items.append(self.node("universe", token.start, names))
+                    names = [self.name()]
+                    while self.accept(","):
+                        self.newlines()
+                        if self.at(";"):
+                            break
+                        names.append(self.name())
+                    item = self.node("universe", token.start, tuple(names))
                 elif token := self.accept("mutual"):
+                    self.newlines()
                     self.need("{")
+                    self.newlines()
                     declarations = []
                     while not self.at("}"):
-                        declarations.append(self.declaration())
+                        if not self.token.text or self.token.text in CLOSERS:
+                            self.missing_close("}")
+                        decl = self.declaration()
+                        self.statement_end("}")
+                        declarations.append(decl)
                     self.need("}")
                     if not declarations:
                         raise SourceError("empty mutual declaration", token.start)
-                    items.append(self.node("mutual", token.start, tuple(declarations)))
+                    item = self.node("mutual", token.start, tuple(declarations))
                 else:
-                    items.append(self.declaration())
+                    item = self.declaration()
+                self.statement_end()
+                items.append(item)
             except SourceError as error:
                 errors.append(error)
-                if self.i == origin:
-                    self.take()
-                while self.token.text and not self.accept(";"):
-                    self.take()
+                self.recover(origin)
+                self.newlines()
         return items, errors
 
     def declaration(self):
@@ -125,33 +230,46 @@ class Parser:
         if self.accept("."):
             part = self.name()
             name = Token(f"{name.text}.{part.text}", name.start, part.end)
-        annotation = self.expr() if self.accept(":") else None
-        self.need("=")
-        if token := self.accept("axiom"):
-            value = self.node("axiom", token.start)
-        else:
-            value = self.expr()
-        self.need(";")
+        annotation = self.annotation()
+        value = self.binding_value(allow_axiom=True)
         return self.node("decl", name.start, name, annotation, value)
+
+    def annotation(self):
+        if self.accept(":"):
+            self.newlines()
+            return self.expr()
+        return None
+
+    def binding_value(self, allow_axiom=False):
+        self.need("=")
+        self.newlines()
+        if allow_axiom and (token := self.accept("axiom")):
+            return self.node("axiom", token.start)
+        return self.expr()
 
     def expr(self, arrow=True, typed=False, result=True, union=True):
         head = self.postfix()
         if self.accept("as"):
+            self.newlines()
             head = self.node("as", head.start, head, self.expr(False, union=False))
         while union and self.accept("|"):
+            self.newlines()
             right = self.expr(False, union=False)
             head = self.node("sum", head.start, head, right)
         annotation = None
         if typed and self.accept(":"):
+            self.newlines()
             return self.node("typed", head.start, head, self.expr(arrow))
         if self.at(":") and arrow and result:
             old = self.i
             self.take()
+            self.newlines()
             annotation = self.expr(False)
             if not (arrow and self.at("=>")):
                 self.i = old
                 annotation = None
         if arrow and self.accept("=>"):
+            self.newlines()
             return self.node("arrow", head.start, head, annotation, self.expr())
         return head
 
@@ -173,6 +291,7 @@ class Parser:
                 levels, _ = self.series(">", self.level)
                 head = self.node("levels", head.start, head, levels)
             elif self.accept("."):
+                self.newlines()
                 head = self.node("proj", head.start, head, self.name())
             else:
                 return head
@@ -195,7 +314,9 @@ class Parser:
         if token.text in ("Prop", "Type", "Sort"):
             level = None
             if token.text != "Prop" and self.accept("<"):
+                self.newlines()
                 level = self.level()
+                self.newlines()
                 self.need(">")
             if token.text == "Sort" and level is None:
                 self.fail("Sort requires a universe level")
@@ -215,42 +336,36 @@ class Parser:
         if token.text == ".":
             return self.node("ctor", token.start, self.name())
         if token.text == "{":
-            if self.accept("}"):
-                return self.node("empty", token.start)
-            if self.tokens[self.i + 1].text == ":" and not self.at("let"):
-                fields, _ = self.series("}", self.field)
-                return self.node("record", token.start, fields)
-            bindings = []
-            while self.accept("let"):
-                pattern = self.expr(False, typed=True)
-                self.need("=")
-                value = self.expr()
-                self.need(";")
-                bindings.append((pattern, value))
-            value = None if self.at("}") else self.expr()
-            self.need("}")
-            return self.node("block", token.start, tuple(bindings), value)
+            return self.brace(token)
         if token.text == "match":
+            self.newlines()
             subject = self.expr()
             motive = self.motive()
+            self.newlines()
             self.need("{")
             arms, _ = self.series("}", self.arm)
             auxiliaries = []
-            while self.accept("and"):
+            while self.accept_after_lines("and"):
+                self.newlines()
                 family = self.expr(False)
                 other_motive = self.motive()
                 if other_motive is None:
                     self.fail("expected an auxiliary motive")
+                self.newlines()
                 self.need("{")
                 other_arms, _ = self.series("}", self.arm)
                 auxiliaries.append((family, other_motive, other_arms))
             return self.node("match", token.start, subject, motive, arms, tuple(auxiliaries))
         if token.text in ("struct", "enum"):
             indices, sort = (), None
+            self.newlines()
             if token.text == "enum" and self.accept("("):
                 indices, _ = self.series(")", lambda: self.expr(typed=True))
+                self.newlines()
                 self.need(":")
+                self.newlines()
                 sort = self.expr(False)
+            self.newlines()
             self.need("{")
             if token.text == "struct":
                 fields, _ = self.series("}", self.field)
@@ -259,19 +374,47 @@ class Parser:
             return self.node(token.text, token.start, indices, sort, fields)
         if token.text == "quotient":
             self.need("(")
-            carrier = self.expr()
-            self.need(",")
-            relation = self.expr()
-            self.accept(",")
-            self.need(")")
-            return self.node("quotient", token.start, carrier, relation)
+            operands, _ = self.series(")", self.expr)
+            if len(operands) != 2:
+                raise SourceError("quotient requires a carrier and a relation", token.start, token.end)
+            return self.node("quotient", token.start, *operands)
         if re.fullmatch(IDENT, token.text) and token.text not in KEYWORDS:
             return self.node("name", token.start, token)
         raise SourceError(f"unexpected token {token.text!r}", token.start, token.end)
 
+    def brace(self, opening):
+        self.newlines()
+        if self.accept("}"):
+            return self.node("empty", opening.start)
+        bindings = []
+        while not self.at("->"):
+            if self.at("}"):
+                self.fail("expected '->' and a block result")
+            if self.token.text in CLOSERS or not self.token.text:
+                self.missing_close("}")
+            pattern = self.expr(False)
+            annotation = self.annotation()
+            if (not bindings and pattern.kind == "name" and pattern.args[0].text != "_"
+                    and annotation and not self.at("=")):
+                fields, _ = self.series("}", self.field, ((pattern.args[0], annotation),))
+                return self.node("record", opening.start, fields)
+            if not self.at("="):
+                self.fail("expected '=' for a definition or '->' before the block result")
+            value = self.binding_value()
+            self.statement_end("}")
+            bindings.append((pattern, annotation, value))
+        self.need("->")
+        self.newlines()
+        value = self.expr()
+        self.accept(";")
+        self.newlines()
+        self.need("}")
+        return self.node("block", opening.start, tuple(bindings), value)
+
     def field(self):
         name = self.name()
         self.need(":")
+        self.newlines()
         return name, self.expr()
 
     def constructor(self, indexed):
@@ -282,16 +425,20 @@ class Parser:
                 items, trailing = self.series(")", lambda: self.expr(typed=True))
                 payload = items[0] if len(items) == 1 and not trailing else self.node("tuple", token.start, items)
             self.need(":")
+            self.newlines()
             result = self.expr()
         elif self.accept(":"):
+            self.newlines()
             payload = self.expr()
         return name, payload, result
 
     def motive(self):
-        if not self.accept("motive"):
+        if not self.accept_after_lines("motive"):
             return None
         self.need("(")
+        self.newlines()
         result = self.expr()
+        self.newlines()
         self.need(")")
         return result
 
@@ -300,11 +447,13 @@ class Parser:
             self.need("(")
             patterns, _ = self.series(")", lambda: self.expr(False, typed=True))
             self.need("=>")
+            self.newlines()
             return self.node("respect", token.start, patterns, self.expr())
         pattern = self.expr(False, typed=True)
         hypotheses = None
-        if self.accept("with"):
+        if self.accept_after_lines("with"):
             self.need("(")
             hypotheses, _ = self.series(")", lambda: self.expr(False, typed=True))
         self.need("=>")
+        self.newlines()
         return self.node("arm", pattern.start, pattern, hypotheses, self.expr())

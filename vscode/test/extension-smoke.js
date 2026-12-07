@@ -13,7 +13,7 @@ async function run() {
 
     const document = await vscode.workspace.openTextDocument({
         language: 'dtl',
-        content: 'P: Prop = enum { intro };\nexample: P = .intro;\n',
+        content: 'P: Prop = enum { intro }\nexample: P = .intro\nblock: P={\n ->example\n}\n',
     });
     await vscode.window.showTextDocument(document);
     let hovers = [];
@@ -34,6 +34,14 @@ async function run() {
     const target = definitions[0].targetSelectionRange || definitions[0].range;
     assert.equal(target.start.line, 0);
     assert.equal(vscode.languages.getDiagnostics(document.uri).length, 0);
+    const edits = await vscode.commands.executeCommand(
+        'vscode.executeFormatDocumentProvider', document.uri, { insertSpaces: true, tabSize: 2 }
+    );
+    assert.ok(edits.length);
+    const formatting = new vscode.WorkspaceEdit();
+    formatting.set(document.uri, edits);
+    assert.ok(await vscode.workspace.applyEdit(formatting));
+    assert.match(document.getText(), /block: P = \{\n  -> example\n\}/);
     console.log("DTL extension smoke passed");
 }
 
