@@ -1,0 +1,15 @@
+universe u, v;
+id = <A: Sort<u>> => (x: A) => x;
+combine = <A: Sort<u>, B: Sort<v>> => (x: A, y: B) => (x,y);
+pi = <A: Sort<u>, B: Sort<v>>: Sort<imax(u,v)> => A => B;
+Either = <A: Sort<u>, B: Sort<v>>: Sort<max(1,max(u,v))> => enum {
+    first: A,
+    second: B,
+};
+P: Prop = enum { intro };
+D: Type = enum { intro };
+p: P = id@<0><P>(.intro);
+d: D = id@<1><D>(.intro);
+pair: (P,D) = combine@<0,1><P,D>(p,d);
+first: Either<P,D> = .first(p);
+second: Either<D,P> = .first(d);

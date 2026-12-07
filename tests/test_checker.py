@@ -1,0 +1,159 @@
+import pathlib
+import unittest
+
+from dtl.checker import Checker, source_names
+from dtl.syntax import Parser
+
+from exercise_proofs import PROOFS
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "fixtures"
+BOOL = "Flag: Type = enum { on, off };\n"
+TRUE = "True: Prop = enum { intro };\ntrue: True = .intro;\n"
+FAMILIES = """
+Flag: Type = enum { on, off };
+Exists = <A: Type,P: A => Prop>: Prop => enum { intro: (a: A, P(a)) };
+Eq = <A: Type,a: A> => enum (b: A): Prop { refl: Eq<A,a>(a) };
+"""
+
+
+class CheckerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.checker = Checker()
+        cls.checker.prepare()
+
+    def good(self, source):
+        result = self.checker.check(source)
+        self.assertFalse(result.diagnostics, "\n".join(d.message for d in result.diagnostics))
+        return {source_names(name): data for name, data in result.checked.items()}
+
+    def bad(self, source, reason):
+        report = self.checker.check(source)
+        text = "\n".join(issue.message for issue in report.diagnostics)
+        self.assertRegex(text, reason)
+        self.assertNotIn("bad", [source_names(name) for name in report.checked])
+
+    def test_positive_fixtures(self):
+        for path in sorted(FIXTURES.glob("*.dt")):
+            with self.subTest(fixture=path.name):
+                data = self.good(path.read_text())
+                expected = {
+                    "logic.dt": {"excluded_middle": ["excluded_middle"],
+                                 "de_morgan_and": ["excluded_middle"]},
+                    "quotients.dt": {"quotient_sound": ["quotient_sound"], "related": ["quotient_sound"]},
+                }.get(path.name, {})
+                observed = {name: list(map(source_names, note["axioms"]))
+                            for name, note in data.items() if note["axioms"]}
+                self.assertEqual(observed, expected)
+
+    def test_original_exercises_and_holes(self):
+        source = (ROOT / "usercode.dt").read_text()
+        declarations, errors = Parser(source).file()
+        self.assertFalse(errors)
+        names = [node.args[0].text for node in declarations]
+        self.assertEqual(len(names), 73)
+        self.assertTrue({"Or.elim", "False.elim", "False.summon"}.issubset(names))
+        report = self.checker.check(source)
+        self.assertEqual(len(report.diagnostics), 25)
+        self.assertTrue(all(source[d.start:d.end] == "sorry" and "unfinished proof" in d.message
+                            for d in report.diagnostics))
+        self.assertEqual(len(report.checked), len(declarations) - 25)
+        holes = {n.args[0].text for n in declarations if n.args[2].kind == "hole"}
+        self.assertEqual(holes, PROOFS.keys())
+        for decl in reversed(declarations):
+            name, _, value = decl.args
+            if value.kind == "hole":
+                source = source[:value.start] + PROOFS[name.text] + source[value.end:]
+        checked = self.good(source)
+        self.assertEqual(set(checked), set(names))
+        constructive = {name for name, item in checked.items() if not item["axioms"]}
+        self.assertIn("not_exists", constructive)
+        self.assertIn("eq_subst", constructive)
+        self.assertEqual(list(map(source_names, checked["not_forall"]["axioms"])), ["summon"])
+        self.assertEqual(list(map(source_names, checked["double_negation_elim"]["axioms"])), ["summon"])
+
+    def test_name_isolation_and_surface_rejections(self):
+        for name in ("True", "False", "Nat", "Eq", "Classical", "PSigma", "sorryAx"):
+            with self.subTest(name=name):
+                self.bad(f"bad = {name};", "unknown name")
+        for source in (
+            "import Init;", "namespace N;", "bad = 3;", "bad<A: Type> = A;",
+            "bad = axiom;", "bad: Prop = bad;",
+        ):
+            with self.subTest(source=source):
+                self.bad(source, "expected|unknown name|unexpected|requires")
+
+    def test_application_and_universes(self):
+        cases = [
+            (TRUE + "swap = (p: True,q: True) => (q,p); bad = swap(true);", "expected|mismatch"),
+            (BOOL + "bad: ((Flag,Flag),Flag) = (.on,.on,.on);", "arity"),
+            (TRUE + "bad = x => (x as True);", "expected function"),
+            (BOOL + "f = <A: Type,B: Type> => (x: A) => x; bad = f<Flag>;", "entire implicit group"),
+            (BOOL + "f = <A: Type,B: Type> => (x: A) => x; bad = f(.on);", "expected type|metavariable|resolve"),
+            ("universe u,v; f = <A: Sort<u>,B: Sort<v>> => (x: A) => x; bad = f@<0>;",
+             "all.*universe"),
+            ("bad: Type = Type;", "type mismatch"),
+            ("bad: Sort<q> = Prop;", "unknown universe"),
+        ]
+        for source, message in cases:
+            with self.subTest(source=source):
+                self.bad(source, message)
+
+    def test_construction_and_soundness(self):
+        cases = [
+            (FAMILIES + "bad = .on;", "expected type"),
+            (BOOL + "bad: Flag = .unknown;", "unknown constructor"),
+            (BOOL + "Pair: Type = struct { a: Flag, b: Flag }; bad: Pair = { a: .on };", "missing record"),
+            (FAMILIES + "bad = <A: Type,P: A => Prop> => (a: A,b: A,h: P(a)): Exists<A,P> => .intro(b,h);",
+             "type mismatch"),
+            (FAMILIES + "bad = <A: Type,P: A => Prop> => (e: Exists<A,P>): A => match e { .intro(a,_) => a };",
+             "elimination|eliminate"),
+            (TRUE + BOOL + "S: Prop = struct { x: Flag, h: True }; bad = (s: S): Flag => s.x;",
+             "elimination"),
+            (BOOL + "Other: Type = enum { tag }; bad = (f: Flag) => match f {"
+             ".off => (.off as (Flag | Other)), .on => (.on as Flag) };", "type mismatch|expected"),
+            ("Bad: Type = enum { intro: Bad => Bad };", "positive|recursive"),
+            (BOOL + "bad = (.on as Flag | Flag);", "ascription|type|ambiguous"),
+            (BOOL + "bad = (x: Flag): Flag | Flag => x;", "ambiguous sum"),
+            ("bad = <P: Prop,Q: Prop,R: Prop> => (x: P): (P | Q) | (P | R) => x;", "ambiguous sum"),
+            ("bad = <P: Prop,Q: Prop> => (x: P | Q): P => match x { p: P => p };",
+             "missing"),
+            (BOOL + "bad = (x: Flag): Flag => match x { _ => .on, .on => .off };",
+             "redundant|unreachable"),
+            (BOOL + "bad = (.on: Flag) => .on;", "irrefutable"),
+            (BOOL + "bad = (v: Flag): Flag => match v { .on with (ih) => ih, .off => .off };",
+             "expected 0 induction hypotheses"),
+            (FAMILIES + "bad = (h: Eq<Flag,.on>(.off)): Eq<Flag,.on>(.off) => .refl;",
+             "constructor has type"),
+        ]
+        for source, message in cases:
+            with self.subTest(source=source):
+                self.bad(source, message)
+
+    def test_quotient_boundaries(self):
+        declarations = (FIXTURES / "quotients.dt").read_text().split("constant =")[0]
+        cases = [
+            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => a };", "requires a respect"),
+            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => a, respect (a,b,h) => .refl };",
+             "constructor has type"),
+            ("bad = (q: Quotient<Flag,R>): True => match q { .intro(a) => .intro, respect (a,b,h) => h };",
+             "do not take a respect"),
+            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => .off,"
+             "respect (a,b,h) => .refl, respect (a,b,h) => .refl };", "duplicate respect"),
+        ]
+        for source, message in cases:
+            with self.subTest(source=source):
+                self.bad(declarations + source, message)
+        fake = """
+        Flag: Type = enum { on, off };
+        True: Prop = enum { intro };
+        Eq = <A: Type, a: A> => enum (b: A): Prop { refl(x: A): Eq<A,a>(a) };
+        R = (_: Flag, _: Flag): Prop => True;
+        bad = (q: quotient(Flag,R)): Flag => match q {
+          .intro(a) => .on,
+          respect (a,b,h) => .refl,
+        };
+        """
+        self.bad(fake, "Eq must have a carrier")

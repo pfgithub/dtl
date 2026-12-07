@@ -1,0 +1,49 @@
+{
+  "name": "dtl",
+  "displayName": "DTL",
+  "description": "Syntax highlighting and kernel-backed editing for DTL proof files",
+  "version": "0.1.0",
+  "publisher": "dtl",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:dtl"],
+  "contributes": {
+    "languages": [{
+      "id": "dtl",
+      "aliases": ["DTL", "dtl"],
+      "extensions": [".dt"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "dtl",
+      "scopeName": "source.dtl",
+      "path": "./syntaxes/dtl.tmLanguage.json",
+      "unbalancedBracketScopes": ["keyword.operator.function.dtl"]
+    }],
+    "configuration": {
+      "title": "DTL",
+      "properties": {
+        "dtl.serverPath": {
+          "type": "string",
+          "default": "dt",
+          "scope": "machine-overridable",
+          "description": "Path to the DTL checker executable. VS Code starts it with the lsp subcommand."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/grammar.test.js",
+    "package": "vsce package --allow-missing-repository --skip-license -o ../dist/dtl-0.1.0.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "3.6.0",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.2.0"
+  }
+}

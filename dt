@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Command-line proof checker for DTL."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from dtl.checker import BackendError, Checker, source_names
+from dtl.compiler import Compiler
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="kernel-check a single .dt file")
+    check.add_argument("file", type=Path)
+    check.add_argument("--types", action="store_true", help="print verified declaration types")
+    check.add_argument("--axioms", action="store_true", help="list transitive source axiom dependencies")
+    check.add_argument("--dump-backend", action="store_true", help="print generated kernel input")
+    lsp = commands.add_parser("lsp", help="start the language server over stdio")
+    lsp.add_argument("--stdio", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.command == "lsp":
+        from dtl.lsp import serve
+        return serve()
+    try:
+        source = args.file.read_text(encoding="utf-8")
+        if args.dump_backend:
+            print(Compiler(source).compile().lean(), end="")
+        report = Checker().check(source)
+    except (OSError, UnicodeError, BackendError) as exc:
+        print(f"{args.file}: {exc}", file=sys.stderr)
+        return 1
+    for diag in report.diagnostics:
+        line = source.count("\n", 0, diag.start) + 1
+        column = diag.start - source.rfind("\n", 0, diag.start)
+        print(f"{args.file}:{line}:{column}: {diag.message}", file=sys.stderr)
+    for name, data in report.checked.items():
+        shown = source_names(name)
+        if args.types:
+            print(f"{shown}: {data['type']}")
+        if args.axioms:
+            print(f"{shown}: {', '.join(map(source_names, data['axioms'])) or '(none)'}")
+    return bool(report.diagnostics)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

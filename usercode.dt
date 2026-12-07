@@ -1,0 +1,259 @@
+False: Prop = enum {};
+True: Prop = enum { intro };
+true: True = .intro;
+
+And = (P: Prop) => (Q: Prop): Prop => struct {
+    left: P,
+    right: Q,
+};
+
+Or = (P: Prop) => (Q: Prop): Prop => enum {
+    left: P,
+    right: Q,
+};
+
+Not = (P: Prop): Prop => struct {
+    proves_false: P => False,
+};
+
+// Given Or(P)(Q), P => R, and Q => R, prove R.
+Or.elim = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (or_p_q: Or(P)(Q)) => (p_implies_r: P => R) => (q_implies_r: Q => R): R =>
+        match or_p_q {
+            .left(p) => p_implies_r(p),
+            .right(q) => q_implies_r(q),
+        };
+
+true_or_false: Or(True)(False) = .left(true);
+not_true_and_false: Not(And(True)(False)) = { proves_false: p => p.right };
+False.elim = (P: Prop) => (h: False): P => match h {};
+excluded_middle: (P: Prop) => Or(P)(Not(P)) = axiom;
+
+// Exercises
+true_and_true: And(True)(True) = { left: true, right: true };
+false_or_true: Or(False)(True) = .right(true);
+not_false_and_true: Not(And(False)(True)) = {
+    proves_false: and_false_true => and_false_true.left,
+};
+not_false: Not(False) = { proves_false: false => false };
+
+and_comm = <P: Prop, Q: Prop> => (and_p_q: And(P)(Q)): And(Q)(P) =>
+    { left: and_p_q.right, right: and_p_q.left };
+
+and_duplicate = (P: Prop) => (p: P): And(P)(P) => { left: p, right: p };
+implies_self = (P: Prop) => (p: P): P => p;
+implies_const = (P: Prop) => (Q: Prop) => (p: P) => (_: Q): P => p;
+
+implies_trans = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (p_implies_q: P => Q) => (q_implies_r: Q => R): (P => R) =>
+        p => q_implies_r(p_implies_q(p));
+
+modus_ponens = (P: Prop) => (Q: Prop) => (and_p_pimpliesq: And(P)(P => Q)): Q => {
+    let p = and_p_pimpliesq.left;
+    let p_implies_q = and_p_pimpliesq.right;
+    p_implies_q(p)
+};
+
+curry = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (and_p_q_implies_r: And(P)(Q) => R): (P => Q => R) =>
+        p => q => and_p_q_implies_r({ left: p, right: q });
+
+uncurry = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (p_q_implies_r: P => Q => R) => (and_p_q: And(P)(Q)): R =>
+        p_q_implies_r(and_p_q.left)(and_p_q.right);
+
+or_comm = <P: Prop, Q: Prop> => (or_p_q: Or(P)(Q)): Or(Q)(P) => match or_p_q {
+    .left(left) => .right(left),
+    .right(right) => .left(right),
+};
+
+or_collapse = (P: Prop) => (or_p_p: Or(P)(P)): P => match or_p_p {
+    .left(left) => left,
+    .right(right) => right,
+};
+
+or_map = (P: Prop) => (Q: Prop) => (R: Prop) => (S: Prop) =>
+    (p_implies_r: P => R) => (q_implies_s: Q => S) => (or_p_q: Or(P)(Q)): Or(R)(S) =>
+        match or_p_q {
+            .left(left) => .left(p_implies_r(left)),
+            .right(right) => .right(q_implies_s(right)),
+        };
+
+or_assoc = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (or_orpq_r: Or(Or(P)(Q))(R)): Or(P)(Or(Q)(R)) =>
+        match or_orpq_r {
+            .left(or_p_q) => match or_p_q {
+                .left(p) => .left(p),
+                .right(q) => .right(.left(q)),
+            },
+            .right(r) => .right(.right(r)),
+        };
+
+or_distribute = <P: Prop, Q: Prop, R: Prop> =>
+    ({ left: p, right: or_q_r }: And(P)(Or(Q)(R))): Or(And(P)(Q))(And(P)(R)) =>
+        match or_q_r {
+            .left(q) => .left({ left: p, right: q }),
+            .right(r) => .right({ left: p, right: r }),
+        };
+
+Equiv = (P: Prop) => (Q: Prop): Prop => struct {
+    forward: P => Q,
+    backward: Q => P,
+};
+
+equiv_refl = (P: Prop): Equiv(P)(P) => {
+    forward: p => p,
+    backward: p => p,
+};
+
+equiv_symm = (P: Prop) => (Q: Prop) => (equiv_p_q: Equiv(P)(Q)): Equiv(Q)(P) => {
+    forward: equiv_p_q.backward,
+    backward: equiv_p_q.forward,
+};
+
+equiv_trans = (P: Prop) => (Q: Prop) => (R: Prop) =>
+    (equiv_p_q: Equiv(P)(Q)) => (equiv_q_r: Equiv(Q)(R)): Equiv(P)(R) => {
+        forward: p => equiv_q_r.forward(equiv_p_q.forward(p)),
+        backward: r => equiv_p_q.backward(equiv_q_r.backward(r)),
+    };
+
+and_comm_equiv = (P: Prop) => (Q: Prop): Equiv(And(P)(Q))(And(Q)(P)) => {
+    forward: and_comm,
+    backward: and_comm,
+};
+
+or_comm_equiv = (P: Prop) => (Q: Prop): Equiv(Or(P)(Q))(Or(Q)(P)) => {
+    forward: or_comm,
+    backward: or_comm,
+};
+
+distributivity = (P: Prop) => (Q: Prop) => (R: Prop):
+    Equiv(And(P)(Or(Q)(R)))(Or(And(P)(Q))(And(P)(R))) => {
+        forward: or_distribute,
+        backward: v => match v {
+            .left(and_p_q) => { left: and_p_q.left, right: .left(and_p_q.right) },
+            .right(and_p_r) => { left: and_p_r.left, right: .right(and_p_r.right) },
+        },
+    };
+
+de_morgan = (P: Prop) => (Q: Prop): Equiv(Not(Or(P)(Q)))(And(Not(P))(Not(Q))) => {
+    forward: not_p_q => {
+        left: { proves_false: pretend_p => not_p_q.proves_false(.left(pretend_p)) },
+        right: { proves_false: pretend_q => not_p_q.proves_false(.right(pretend_q)) },
+    },
+    backward: { left: not_p, right: not_q } => {
+        proves_false: pretend_p_or_q => match pretend_p_or_q {
+            .left(pretend_p) => not_p.proves_false(pretend_p),
+            .right(pretend_q) => not_q.proves_false(pretend_q),
+        },
+    },
+};
+
+summon: (P: Prop) => Or(P)(Not(P)) = axiom;
+False.summon = <P: Prop> => (h: False): P => match h {};
+
+double_negation_elim = (P: Prop) => (not_not_p: Not(Not(P))): P => {
+    let p_or_not_p = summon(P);
+    match p_or_not_p {
+        .left(p) => p,
+        .right(not_p) => {
+            let false = not_not_p.proves_false(not_p);
+            False.summon(false)
+        },
+    }
+};
+
+de_morgan_and = (P: Prop) => (Q: Prop) => (not_and_pq: Not(And(P)(Q))): Or(Not(P))(Not(Q)) => {
+    let p_or_not_p = summon(P);
+    let q_or_not_q = summon(Q);
+    match q_or_not_q {
+        .left(q) => match p_or_not_p {
+            .left(p) => {
+                let false = not_and_pq.proves_false({ left: p, right: q });
+                False.summon(false)
+            },
+            .right(not_p) => .left(not_p),
+        },
+        .right(not_q) => .right(not_q),
+    }
+};
+
+Exists = <A: Type> => (P: A => Prop): Prop => enum {
+    intro: (witness: A, proof: P(witness)),
+};
+
+Forall = <A: Type> => (P: A => Prop): Prop => struct {
+    prove: (a: A) => P(a),
+};
+
+forall_true: (A: Type) => Forall<A>(_ => True) = sorry;
+forall_apply: <A: Type> => (P: A => Prop) => Forall<A>(P) => (a: A) => P(a) = sorry;
+forall_map: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Forall<A>(a => P(a) => Q(a)) => Forall<A>(P) => Forall<A>(Q) = sorry;
+forall_and: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    And(Forall<A>(P))(Forall<A>(Q)) => Forall<A>(a => And(P(a))(Q(a))) = sorry;
+
+exists_true: <A: Type> => (a: A) => Exists<A>(_ => True) = sorry;
+exists_intro: <A: Type> => (P: A => Prop) => (a: A) => P(a) => Exists<A>(P) = sorry;
+exists_map: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Forall<A>(a => P(a) => Q(a)) => Exists<A>(P) => Exists<A>(Q) = sorry;
+exists_elim: <A: Type> => (P: A => Prop) => (R: Prop) =>
+    Exists<A>(P) => ((a: A) => P(a) => R) => R = sorry;
+
+forall_to_exists: <A: Type> => (P: A => Prop) => A => Forall<A>(P) => Exists<A>(P) = sorry;
+forall_exists_apply: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Forall<A>(a => P(a) => Q(a)) => Exists<A>(P) => Exists<A>(Q) = sorry;
+exists_and_left: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Exists<A>(a => And(P(a))(Q(a))) => And(Exists<A>(P))(Exists<A>(Q)) = sorry;
+exists_or: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Equiv(Exists<A>(a => Or(P(a))(Q(a))))(Or(Exists<A>(P))(Exists<A>(Q))) = sorry;
+forall_and_equiv: <A: Type> => (P: A => Prop) => (Q: A => Prop) =>
+    Equiv(Forall<A>(a => And(P(a))(Q(a))))(And(Forall<A>(P))(Forall<A>(Q))) = sorry;
+
+not_exists: <A: Type> => (P: A => Prop) =>
+    Equiv(Not(Exists<A>(P)))(Forall<A>(a => Not(P(a)))) = sorry;
+exists_not_implies_not_forall: <A: Type> => (P: A => Prop) =>
+    Exists<A>(a => Not(P(a))) => Not(Forall<A>(P)) = sorry;
+forall_not_implies_not_exists: <A: Type> => (P: A => Prop) =>
+    Forall<A>(a => Not(P(a))) => Not(Exists<A>(P)) = sorry;
+not_forall_implies_exists_not: <A: Type> => (P: A => Prop) =>
+    Not(Forall<A>(P)) => Exists<A>(a => Not(P(a))) = sorry;
+not_forall: <A: Type> => (P: A => Prop) =>
+    Equiv(Not(Forall<A>(P)))(Exists<A>(a => Not(P(a)))) = sorry;
+
+Eq = <A: Type> => (a: A) => enum (b: A): Prop {
+    refl: Eq<A>(a)(a),
+};
+
+eq_refl: <A: Type> => (a: A) => Eq<A>(a)(a) = sorry;
+eq_symm: <A: Type> => (a: A) => (b: A) => Eq<A>(a)(b) => Eq<A>(b)(a) = sorry;
+eq_trans: <A: Type> => (a: A) => (b: A) => (c: A) =>
+    Eq<A>(a)(b) => Eq<A>(b)(c) => Eq<A>(a)(c) = sorry;
+eq_congr: <A: Type, B: Type> => (f: A => B) => (a: A) => (b: A) =>
+    Eq<A>(a)(b) => Eq<B>(f(a))(f(b)) = sorry;
+eq_subst: <A: Type> => (P: A => Prop) => (a: A) => (b: A) =>
+    Eq<A>(a)(b) => P(a) => P(b) = sorry;
+
+Relation = (A: Type): Type => A => A => Prop;
+
+Reflexive = <A: Type> => (R: Relation(A)): Prop => struct {
+    prove: (a: A) => R(a)(a),
+};
+
+Symmetric = <A: Type> => (R: Relation(A)): Prop => struct {
+    prove: (a: A) => (b: A) => R(a)(b) => R(b)(a),
+};
+
+Transitive = <A: Type> => (R: Relation(A)): Prop => struct {
+    prove: (a: A) => (b: A) => (c: A) => R(a)(b) => R(b)(c) => R(a)(c),
+};
+
+EquivalenceRelation = <A: Type> => (R: Relation(A)): Prop => struct {
+    reflexive: Reflexive<A>(R),
+    symmetric: Symmetric<A>(R),
+    transitive: Transitive<A>(R),
+};
+
+equality_is_equivalence: (A: Type) => EquivalenceRelation<A>(Eq<A>) = sorry;
+symmetric_transitive: <A: Type> => (R: Relation(A)) =>
+    Symmetric<A>(R) => Transitive<A>(R) => (a: A) => (b: A) => R(a)(b) => R(a)(a) = sorry;

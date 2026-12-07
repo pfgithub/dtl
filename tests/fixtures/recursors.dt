@@ -1,0 +1,76 @@
+Nat: Type = enum { zero, succ: Nat };
+Eq = <A: Type, a: A> => enum (b: A): Prop { refl: Eq<A,a>(a) };
+add = (a: Nat, b: Nat): Nat => match a {
+    .zero => b,
+    .succ(k) with (result) => .succ(result),
+};
+add_computes: Eq<Nat,add(.succ(.zero),.zero)>(.succ(.zero)) = .refl;
+nat_induction = <P: Nat => Prop> => (
+    n: Nat,
+    base: P(.zero),
+    step: (k: Nat, ih: P(k)) => P(.succ(k)),
+): P(n) => match n motive (k => P(k)) {
+    .zero => base,
+    .succ(k) with (ih) => step(k,ih),
+};
+transport = <A: Type, P: A => Prop, a: A, b: A> =>
+    (h: Eq<A,a>(b), p: P(a)): P(b) => match h motive ((index, _) => P(index)) {
+        .refl => p,
+    };
+mutual {
+    Tree: Type = enum { leaf, node: Forest };
+    Forest: Type = enum { empty, cons: (Tree, Forest) };
+}
+mirror = (tree: Tree): Tree => match tree motive (_ => Tree) {
+    .leaf => .leaf,
+    .node(forest) with (result) => .node(result),
+}
+and Forest motive (_ => Forest) {
+    .empty => .empty,
+    .cons(tree, rest) with (t,r) => .cons(t,r),
+};
+List = <A: Type>: Type => enum { nil, cons: (A, List<A>) };
+Rose: Type = enum { node: List<Rose> };
+copy = (tree: Rose): Rose => match tree motive (_ => Rose) {
+    .node(xs) with (ys) => .node(ys),
+}
+and List<Rose> motive (_ => List<Rose>) {
+    .nil => .nil,
+    .cons(x,xs) with (y,ys) => .cons(y,ys),
+};
+Flag: Type = enum { off, on };
+W: Type = enum { tip, grow: Flag => W };
+fold = (tree: W): Nat => match tree {
+    .tip => .zero,
+    .grow(children) with (results) => .succ(results(.on)),
+};
+function_hypothesis_computes: Eq<Nat,fold(.grow(_ => .tip))>(.succ(.zero)) = .refl;
+
+Vector = <A: Type> => enum (n: Nat): Type {
+    nil: Vector<A>(.zero),
+    cons(m: Nat, head: A, tail: Vector<A>(m)): Vector<A>(.succ(m)),
+};
+head = <A: Type, n: Nat> => (xs: Vector<A>(.succ(n))): A => match xs {
+    .cons(_, x, _) => x,
+};
+head_computes: Eq<Flag,head<Flag,.zero>(.cons(.zero,.on,.nil))>(.on) = .refl;
+
+mirror_computes: Eq<Tree, mirror(.node(.cons(.leaf,.empty)))>(.node(.cons(.leaf,.empty))) = .refl;
+nested_computes: Eq<Rose, copy(.node(.cons(.node(.nil),.nil)))>(.node(.cons(.node(.nil),.nil))) = .refl;
+
+mutual {
+    Even = enum (n: Nat): Prop {
+        zero: Even(.zero),
+        step(n: Nat, proof: Odd(n)): Even(.succ(n)),
+    };
+    Odd = enum (n: Nat): Prop {
+        step(n: Nat, proof: Even(n)): Odd(.succ(n)),
+    };
+}
+even_copy = (n: Nat, h: Even(n)): Even(n) => match h motive ((k,_) => Even(k)) {
+    .zero => .zero,
+    .step(k,proof) with (copy) => .step(k,copy),
+}
+and Odd motive ((k,_) => Odd(k)) {
+    .step(k,proof) with (copy) => .step(k,copy),
+};
