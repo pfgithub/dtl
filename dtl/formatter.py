@@ -3,7 +3,7 @@
 from .syntax import CLOSERS, KEYWORDS, Parser
 
 
-CONTINUATIONS = {"=", "=>", "->", ":", "|", "as", "."}
+CONTINUATIONS = {"=", "=>", "::", ":", "|", "."}
 CALL_KEYWORDS = {"Prop", "Type", "Sort", "quotient"}
 
 
@@ -59,7 +59,7 @@ def format_source(source, indent="  "):
             breaks = 0
 
         if previous:
-            parts.append(space_between(previous, word))
+            parts.append(" " if token.start in parser.function_bodies else space_between(previous, word))
         parts.append(word)
         previous = word
         if not word.startswith("//"):

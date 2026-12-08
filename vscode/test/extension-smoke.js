@@ -23,7 +23,7 @@ async function run() {
 
     const document = await vscode.workspace.openTextDocument({
         language: 'dtl',
-        content: 'P: Prop = enum { intro }\nexample: P = .intro\nblock: P={\n ->example\n}\n',
+        content: 'P: Prop = enum { intro }\nexample: P = .intro\nblock: P={\n example\n}\n',
     });
     await vscode.window.showTextDocument(document);
     let hovers = [];
@@ -51,7 +51,7 @@ async function run() {
     const formatting = new vscode.WorkspaceEdit();
     formatting.set(document.uri, edits);
     assert.ok(await vscode.workspace.applyEdit(formatting));
-    assert.match(document.getText(), /block: P = \{\n  -> example\n\}/);
+    assert.match(document.getText(), /block: P = \{\n  example\n\}/);
 
     const proof = document.lineAt(1).text;
     const line = document.lineAt(1).range;

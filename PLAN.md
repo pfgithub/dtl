@@ -14,99 +14,96 @@ Inspect the repository first. Preserve existing architecture where reasonable. I
 
 The following is representative **user-written source**, not a compiler-provided library. Syntax-highlighted TypeScript fences are merely presentation.
 
-```typescript
+```dtl
 False: Prop = enum {};
 True: Prop = enum { intro };
 true: True = .intro;
 
-Not = <P: Prop>: Prop => struct {
-    proves_false: P => False,
+Not = <P: Prop> Prop :: struct {
+    proves_false: (P) False,
 };
 
-Equiv = <P: Prop, Q: Prop>: Prop => struct {
-    forward: P => Q,
-    backward: Q => P,
+Equiv = <P: Prop, Q: Prop> Prop :: struct {
+    forward: (P) Q,
+    backward: (Q) P,
 };
 
-Exists = <A: Type, P: A => Prop>: Prop => enum {
+Exists = <A: Type, P: (A) Prop> Prop :: enum {
     intro: (witness: A, proof: P(witness)),
 };
 
-Forall = <A: Type, P: A => Prop>: Prop => struct {
-    prove: (a: A) => P(a),
+Forall = <A: Type, P: (A) Prop> Prop :: struct {
+    prove: (a: A) P(a),
 };
 
-identity = <P: Prop> => (p: P) => p;
-and_comm = <P: Prop, Q: Prop> => (p: P, q: Q) => (q, p);
-or_collapse = <P: Prop> => (v: P | P): P => match v {
+identity = <P: Prop> (p: P) p;
+and_comm = <P: Prop, Q: Prop> (p: P, q: Q) (q, p);
+or_collapse = <P: Prop> (v: P | P) P :: match v {
     p: P => p,
 };
 
-excluded_middle: <P: Prop> => P | Not<P> = axiom;
+excluded_middle: <P: Prop> P | Not<P> = axiom;
 ```
 
 ## 3. Bindings and implicit dependent abstractions
 
 The ordinary top-level declaration is `name [: TypeExpression] = expression;`. There is no declaration-level generic syntax: reject `identity<A: Type> = ...` rather than supporting a parallel form. No `def`, `fn`, `theorem` or declaration-level `axiom` keyword. Type annotations are optional if the RHS synthesizes a complete type. `axiom` is a special RHS permitted only with a complete explicit declaration type; it may inhabit any well-formed type. Report transitive dependencies on source axioms. Do not silently add classical assumptions.
 
-```typescript
-identity = (A: Type, x: A): A => x;
-identity_implicit = <A: Type> => (x: A) => x;
-identity_annotated: <A: Type> => A => A = <A> => x => x;
-excluded_middle: <P: Prop> => P | Not<P> = axiom;
+```dtl
+identity = (A: Type, x: A) A :: x;
+identity_implicit = <A: Type> (x: A) x;
+identity_annotated: <A: Type> (A) A = <A> (x) x;
+excluded_middle: <P: Prop> P | Not<P> = axiom;
 ```
 
-The first function receives an explicit dependent tuple. The other two use an implicit dependent binder group. There is no distinct generic type system: implicit parameters may be types, propositions, predicates, ordinary values, indices, proofs or functions. They are scoped left-to-right. A group `<A: Type, P: A => Prop>` is one implicit input group, conceptually a dependent tuple. The elaborator creates a scoped metavariable for each component, respecting dependency order, and solves from subsequent explicit arguments and/or the expected result. An implicit group can appear inside types and expressions, not merely at the top level. A backend may represent grouped binders using a dependent telescope where this preserves source behavior; no source-level partial application of a group is exposed.
+The first function receives an explicit dependent tuple. The other two use an implicit dependent binder group. There is no distinct generic type system: implicit parameters may be types, propositions, predicates, ordinary values, indices, proofs or functions. They are scoped left-to-right. A group `<A: Type, P: (A) Prop>` is one implicit input group, conceptually a dependent tuple. The elaborator creates a scoped metavariable for each component, respecting dependency order, and solves from subsequent explicit arguments and/or the expected result. An implicit group can appear inside types and expressions, not merely at the top level. A backend may represent grouped binders using a dependent telescope where this preserves source behavior; no source-level partial application of a group is exposed.
 
-- `(x: A) => e` abstracts an explicit argument; `<x: A> => e` abstracts an implicit one. `<A> => e` without annotations requires a corresponding expected implicit function type. An implicit type has the same binder syntax in type context.
+- `(x: A) e` abstracts a singleton explicit input; `<x: A> e` abstracts an implicit one. `<A> e` without annotations requires a corresponding expected implicit function type. An implicit type has the same binder syntax in type context.
 - `f(x)` supplies one explicit input. Before explicit application, insert leading implicit groups as needed. `f<A, P>` explicitly supplies a whole implicit group, in declaration order. No partial group override, named arguments or placeholders in the first implementation. Successive groups may be supplied successively. Ordinary explicit functions do not accept angle applications.
 - In a value-checking context, a polymorphic reference may be instantiated from the expected type (e.g. `forward: and_comm`); preserve the implicit abstraction if the expected type itself asks for one. Do not blindly instantiate every reference. An inferred binding without a constraining expected type may preserve an existing polymorphic value.
 - Check generic/implicit bodies once with rigid abstract binders. Specialization does not re-elaborate union branches or injections. Inference is constraint solving, not proof search; higher-order inference is incomplete. If unresolved, request explicit group arguments or type annotations.
-- Parameters that are types are ordinary terms at a universe. `P(a)` applies a predicate; `Forall<A, a => (P(a), Q(a))>` passes a predicate lambda. An explicit parameter is not inferred just because its type is a universe.
+- Parameters that are types are ordinary terms at a universe. `P(a)` applies a predicate; `Forall<A, (a) (P(a), Q(a))>` passes a predicate lambda. An explicit parameter is not inferred just because its type is a universe.
 - Nominal `struct`/`enum` definitions are declaration RHS forms, possibly beneath an abstraction prefix, as in §6. Their binders register a single parameterized inductive family, not fresh types on each call. Explicit parameter groups are allowed as well, with ordinary application instead of angle application.
 - File-level names are case-sensitive. Declarations end with `;`; `//` comments are supported. Local lexical scopes may shadow names. No source namespace or qualified names. Except within `mutual` and inductive recursive references, declarations refer to earlier declarations only. `true` is an ordinary identifier.
 
 ## 4. Unary functions, applications and inference
 
-All functions map one value to one result. A tuple may be that value. No automatic currying, argument spreading or separate parameter-list type.
+Explicit functions map one tuple input to one result. No automatic currying, argument spreading or separate parameter-list type.
 
-```typescript
-swap = <P: Prop, Q: Prop> => (p: P, q: Q) => (q, p);
-first = <A: Type, B: Type> => (a: A, _: B) => a;
-choose: <P: Prop, Q: Prop> => (P, Q) => P = <P, Q> => (p, _) => p;
-unit_identity: () => () = () => ();
+```dtl
+swap = <P: Prop, Q: Prop> (p: P, q: Q) (q, p);
+first = <A: Type, B: Type> (a: A, _: B) a;
+choose: <P: Prop, Q: Prop> (P, Q) P = <P, Q> (p, _) p;
+unit_identity: () () = () ();
 
 pair: (True, True) = (true, true);
-a = swap(pair);
+a = { (first, second) = pair; swap(first, second) };
 b = swap(true, true);
-c = swap((true, true));
-// swap(true) fails: expected a tuple.
+// swap(true) fails because the input tuple has one element.
 ```
 
-`f(a,b)` means `apply(f, tuple(a,b))`; `f(a)` means `apply(f,a)`; `f()` means `apply(f,unit)`. `f(a)(b)` is valid only when the first result is itself a function. `(A,B) => C` differs from `A => B => C`; explicit function-returning functions are supported. Arrow is right-associative; union binds more tightly.
+`f(a,b)`, `f(a)`, and `f()` pass tuples of arity two, one, and zero. `f(a)(b)` is valid when the first result is itself a function. `(A,B) C` takes a two-element tuple and `(A) (B) C` takes successive singleton tuples. The body extends to the right.
 
 Lambda inputs are irrefutable patterns, not distinct parameter-list syntax. The same tuple, record and variable patterns used in matches can bind function arguments when irrefutable. Typed patterns may annotate individual components or the whole input. An unannotated lambda needs an expected input type; a typed lambda can synthesize its type, including its result when the body synthesizes one. Examples:
 
-```typescript
-identity = <A: Type> => (x: A) => x;
-forall_apply = <A: Type, P: A => Prop> =>
-    (f: (a: A) => P(a), a: A): P(a) => f(a);
-compose = <P: Prop, Q: Prop, R: Prop> =>
-    (pq: P => Q, qr: Q => R): (P => R) => p => qr(pq(p));
+```dtl
+identity = <A: Type> (x: A) x;
+forall_apply = <A: Type, P: (A) Prop> (f: (a: A) P(a), a: A) P(a) :: f(a);
+compose = <P: Prop, Q: Prop, R: Prop> (pq: (P) Q, qr: (Q) R) {(P) R} :: (p) qr(pq(p));
 ```
 
-A dependent function `(a: A) => P(a)` binds `a` in the output type. `(a: A, b: B(a)) => C(a,b)` has one dependent tuple as input, whose components are in scope in the result; lower to a Pi over the tuple, with dependent projections substituted, or a semantically equivalent encoding. Keep the source distinction between one tuple input and successive functions even if some backend declarations use telescopes. An explicit lambda result annotation `(pattern): Result => body` is checked, not a cast.
+A dependent function `(a: A) P(a)` binds `a` in the output type. `(a: A, b: B(a)) C(a,b)` has one dependent tuple as input, whose components are in scope in the result; lower to a Pi over the tuple, with dependent projections substituted, or a semantically equivalent encoding. Keep the source distinction between one tuple input and successive functions even if some backend declarations use telescopes. A body ascription such as `(pattern) Result :: body` checks the body against the specified result type.
 
-Blocks contain local definitions of the form `pattern [: type] = expr` and end with an explicit result `-> expr`. Use `-> ()` to yield unit. Block results are local to their enclosing block. No mutation, arbitrary recursive self-reference, effects or early return. Recursion is provided through inductive elimination (§9). A checked type ascription `expr as T` checks against `T`, then synthesizes `T`. It is never an unchecked cast.
+Blocks contain local definitions of the form `pattern [: type] = expr`, followed by the result expression. Use `{ () }` to yield unit. No mutation, arbitrary recursive self-reference, effects or early return. Recursion is provided through inductive elimination (§9). A type ascription `T :: expr` checks the expression against `T` and synthesizes `T`.
 
 ## 5. Tuples and dependent tuples
 
-```typescript
+```dtl
 pair: (True, True) = (true, true);
-Witness = <A: Type, P: A => Prop>: Type => (a: A, P(a));
+Witness = <A: Type, P: (A) Prop> Type :: (a: A, P(a));
 ```
 
-`(A,B)` forms a product type, `(a,b)` a product value, `(a,b)` in pattern position destructures it. N-ary tuples are supported; nested tuples differ from flat ones. `()` is computational unit type/value (by context); `(x)` groups; `(x,)` is a singleton tuple; trailing commas are permitted.
+`(A,B)` forms a product type, `(a,b)` a product value, `(a,b)` in pattern position destructures it. N-ary tuples are supported; nested tuples differ from flat ones. `()` is computational unit type/value (by context); `{x}` groups and `(x)` is a singleton tuple. Tuple lists allow trailing commas.
 
 Named type entries bind their values in later entries, not record fields. `(a: A, proof: P(a))` is a dependent pair. Check left-to-right, substituting earlier values into later expected types; destructuring must preserve dependency. Supply expected element types when checking tuple literals, including nested implicit injections. Do not silently coerce an already synthesized tuple element-by-element; destructure and rebuild instead.
 
@@ -114,47 +111,45 @@ Nonempty all-proof tuples inhabit `Prop`. Mixed data/proof tuples inhabit the ap
 
 ## 6. Structures, enums, recursive and indexed families
 
-```typescript
+```dtl
 Flag: Type = enum { off, on };
-Pair = <A: Type>: Type => struct { first: A, second: A };
-Option = <A: Type>: Type => enum { none, some: A };
+Pair = <A: Type> Type :: struct { first: A, second: A };
+Option = <A: Type> Type :: enum { none, some: A };
 value: Option<Flag> = .some(.on);
 record: Pair<Flag> = { first: .off, second: .on };
 
 Nat: Type = enum { zero, succ: Nat };
-List = <A: Type>: Type => enum {
+List = <A: Type> Type :: enum {
     nil,
     cons: (A, List<A>),
 };
 ```
 
-These are illustrative declarations made in source files, not built-ins. Nominal definitions require a universe annotation, either `Name: Sort = enum/struct {...}` or under a binder prefix `Name = <...>: Sort => enum/struct {...}`. Non-nominal type-valued definitions are transparent aliases. The prefix is the same abstraction syntax, not declaration-level sugar; a terminal nominal RHS is specially elaborated as a family declaration. Allow explicit prefix groups too. A nominal definition is not a first-class runtime type generator.
+These are illustrative declarations made in source files, not built-ins. Nominal definitions require a universe annotation, either `Name: Sort = enum/struct {...}` or under a binder prefix `Name = <...> Sort :: enum/struct {...}`. Non-nominal type-valued definitions are transparent aliases. The prefix is the same abstraction syntax, not declaration-level sugar; a terminal nominal RHS is specially elaborated as a family declaration. Allow explicit prefix groups too. A nominal definition is not a first-class runtime type generator.
 
-- Record literals omit the type name. Check against the expected structure, exactly once per declared field, with dependent field types checked in declaration order. Allow projections `r.field` only if the backend permits elimination from that structure. Constructor names are local to each nominal type, not globally looked up. A contextual constructor `.tag` (nullary) or `.tag(payload)` requires an expected type or a usable type constraint. `.tag(a,b)` supplies one tuple payload. Unknown/ambiguous contextual names fail; use `as` to provide a type. Record patterns use `{ field: pattern }`.
+- Record literals omit the type name. Check against the expected structure, exactly once per declared field, with dependent field types checked in declaration order. Allow projections `r.field` only if the backend permits elimination from that structure. Constructor names are local to each nominal type, not globally looked up. A contextual constructor `.tag` (nullary) or `.tag(payload)` requires an expected type or a usable type constraint. `.tag(a,b)` supplies one tuple payload. Unknown/ambiguous contextual names fail; use `::` to provide a type. Record patterns use `{ field: pattern }`.
 - Named enums are tagged inductive families, including empty enums. A zero-field struct is inhabited. Empty matches are allowed where coverage has no possible cases and the result type is known. Constructor fields may be dependent. Flatten payload telescopes internally when needed, including proof constructors whose fields contain data.
 - Support recursive, nested and mutually recursive inductives, strict positivity, valid parameter uniformity, universe conditions and constructor result checks. An unsupported form must fail explicitly; never encode it with an unchecked axiom. For recursion within a definition, the family name is in scope in its constructor types. Mutual declarations are grouped by `mutual { declaration; ... }`; register all family signatures before checking constructors. Reject arbitrary mutually recursive value bindings.
 
 **Indexed families.** Distinguish fixed abstraction-prefix parameters from explicit indices introduced after `enum`. The constructor return type specifies an instance of the family. An indexed nullary constructor uses `tag: Result`; a payload constructor uses `tag(payloadType): Result` (payload binders in scope in result). In a non-indexed enum, `tag: Payload` retains its normal meaning. The indexed context distinguishes these cases; no guessing from identifier names.
 
-```typescript
-Eq = <A: Type, a: A> => enum (b: A): Prop {
+```dtl
+Eq = <A: Type, a: A> enum (b: A): Prop {
     refl: Eq<A, a>(a),
 };
 
-eq_refl = <A: Type> => (a: A): Eq<A, a>(a) => .refl;
-eq_symm = <A: Type, a: A, b: A> =>
-    (h: Eq<A, a>(b)): Eq<A, b>(a) => match h {
+eq_refl = <A: Type> (a: A) Eq<A, a>(a) :: .refl;
+eq_symm = <A: Type, a: A, b: A> (h: Eq<A, a>(b)) Eq<A, b>(a) :: match h {
         .refl => .refl,
     };
 
-Vector = <A: Type> => enum (n: Nat): Type {
+Vector = <A: Type> enum (n: Nat): Type {
     nil: Vector<A>(.zero),
     cons(m: Nat, head: A, tail: Vector<A>(m)):
         Vector<A>(.succ(m)),
 };
 
-head = <A: Type, n: Nat> =>
-    (xs: Vector<A>(.succ(n))): A => match xs {
+head = <A: Type, n: Nat> (xs: Vector<A>(.succ(n))) A :: match xs {
         .cons(_, x, _) => x,
     };
 ```
@@ -165,27 +160,25 @@ head = <A: Type, n: Nat> =>
 
 `A | B` is an ordered, binary, internally tagged sum, not a normalized TypeScript union. Hidden alternatives have no source names or indices. `|` is left-associative. `A | B`, `B | A`, `A | A` and differently grouped sums are not definitionally equal merely by their logical relationships. Sum type equality uses ordered component definitional equality. Sums of propositions live in `Prop`; otherwise in an appropriate computational universe.
 
-```typescript
-inject = <P: Prop, Q: Prop> => (p: P): P | Q => p;
-or_elim = <P: Prop, Q: Prop, R: Prop> =>
-    (v: P | Q, pr: P => R, qr: Q => R): R => match v {
+```dtl
+inject = <P: Prop, Q: Prop> (p: P) P | Q :: p;
+or_elim = <P: Prop, Q: Prop, R: Prop> (v: P | Q, pr: (P) R, qr: (Q) R) R :: match v {
         p: P => pr(p),
         q: Q => qr(q),
     };
 ```
 
-**Injection:** when checking against expected sum `S`, prefer an expression already having type `S` by definitional equality. Otherwise find direct matching alternatives, then nested paths; prefer shortest successful paths. A contextual expression may be checked against candidate alternative types. Use isolated metavariable state for speculative checks. Insert a hidden injection only if checking succeeds. If equally preferred alternatives are definitionally equal at a proof-sum node, pick the first deterministically. Other equally preferred distinct paths are ambiguous; duplicate computational alternatives are ambiguous. Use checked ascription where it selects a path, or a named enum for distinguishable same-type alternatives. Example: `p as (P | Q)` selects the inner alternative of `P | (P | Q)`. No subtyping, guessing, runtime type tests or user-visible hidden constructor spellings.
+**Injection:** when checking against expected sum `S`, prefer an expression already having type `S` by definitional equality. Otherwise find direct matching alternatives, then nested paths; prefer shortest successful paths. A contextual expression may be checked against candidate alternative types. Use isolated metavariable state for speculative checks. Insert a hidden injection only if checking succeeds. If equally preferred alternatives are definitionally equal at a proof-sum node, pick the first deterministically. Other equally preferred distinct paths are ambiguous; duplicate computational alternatives are ambiguous. Use checked ascription where it selects a path, or a named enum for distinguishable same-type alternatives. Example: `P | Q :: p` selects the inner alternative of `P | (P | Q)`. No subtyping, guessing, runtime type tests or user-visible hidden constructor spellings.
 
 **Elimination:** a typed pattern `p: P` on a sum selects all still-uncovered direct alternatives definitionally equal to `P`. A tuple pattern `(p,q): (P,Q)` first selects that alternative then destructures the payload. For nested sums, match the inner sum type then its contents. A wildcard covers remaining alternatives. An untyped binding captures the whole scrutinee by default. If that interpretation fails in the final arm of a sum match, the binding can capture the payload of the remaining direct alternative when the resulting match is exhaustive. Compile typed patterns before generic specialization. Thus abstract `P` and `Q` remain separately matched even if both are instantiated to the same type later. In `Prop` the hidden tags cannot be observed by computation. Reject missing or fully unreachable arms. Tuple patterns may contain typed sum subpatterns. A typed pattern in non-sum position is an ordinary checked type annotation.
 
-```typescript
-or_collapse = <P: Prop> => (v: P | P): P => match v { p: P => p };
-or_comm = <P: Prop, Q: Prop> => (v: P | Q): Q | P => match v {
+```dtl
+or_collapse = <P: Prop> (v: P | P) P :: match v { p: P => p };
+or_comm = <P: Prop, Q: Prop> (v: P | Q) Q | P :: match v {
     p: P => p,
     q: Q => q,
 };
-or_distribute = <P: Prop, Q: Prop, R: Prop> =>
-    (p: P, qr: Q | R): (P,Q) | (P,R) => match qr {
+or_distribute = <P: Prop, Q: Prop, R: Prop> (p: P, qr: Q | R) (P,Q) | (P,R) :: match qr {
         q: Q => (p,q),
         r: R => (p,r),
     };
@@ -195,7 +188,7 @@ Propagate an expected result into every match branch; without one infer only whe
 
 ## 8. Universes and proof soundness
 
-Use Lean-compatible predicative, noncumulative computational universes and impredicative, proof-irrelevant `Prop`. `Prop = Sort<0>`, `Type = Sort<1>`, `Type<1> = Sort<2>` and so on. `Sort<u>` allows abstraction across propositions and computational types. A universe has the next higher universe as its type; reject `Type: Type` as a typing judgment. Use the backend's universe arithmetic (including `max` and `imax` for Pi formation). `A: Type` is a small computational type, not an arbitrary proposition; `P: Prop` is a proposition. `(a: A) => P(a)` inhabits `Prop` when every result does, even with a computational input.
+Use Lean-compatible predicative, noncumulative computational universes and impredicative, proof-irrelevant `Prop`. `Prop = Sort<0>`, `Type = Sort<1>`, `Type<1> = Sort<2>` and so on. `Sort<u>` allows abstraction across propositions and computational types. A universe has the next higher universe as its type; reject `Type: Type` as a typing judgment. Use the backend's universe arithmetic (including `max` and `imax` for Pi formation). `A: Type` is a small computational type, not an arbitrary proposition; `P: Prop` is a proposition. `(a: A) P(a)` inhabits `Prop` when every result does, even with a computational input.
 
 **Universe polymorphism is required for foundational parity**, not just backend-internal bookkeeping. Concrete level notation and level variables must be expressible. The earlier discussion did not settle surface syntax for level binders; adopt the following minimal implementation default, document it, and keep levels separate from terms: a file-level `universe u, v;` introduces level names usable in `Sort<u>` and `Type<u>`; referenced level names are generalized on declarations. Level expressions allow decimal levels, variables, successor `succ(u)`, `max(u,v)` and `imax(u,v)` (only inside level syntax). Infer level instances from use and expected types; allow explicit postfix `f@<u,v>` when needed to select an entire universe instance, distinct from term implicit arguments `f<A,B>`. For indexed/mutual declarations preserve the same level parameters and constraints throughout generated helpers. These level forms are not ordinary numeric values, operators or functions. No `Type : Type` loophole or silent universe lifting.
 
@@ -207,17 +200,17 @@ For the user-defined `Exists` in §2, the constructor stores a witness and proof
 
 No user-facing generated recursor API, no separate tactic language. Use one `match` form, with optional motive, branch-local `with` hypotheses, and supplementary family cases. Elaborate to actual kernel recursors or checked derived eliminators. The full form must be capable of expressing the backend's inductive elimination principles, not just simple nondependent folds.
 
-```typescript
-add = (a: Nat, b: Nat): Nat => match a {
+```dtl
+add = (a: Nat, b: Nat) Nat :: match a {
     .zero => b,
     .succ(k) with (result) => .succ(result),
 };
 
-nat_induction = <P: Nat => Prop> => (
+nat_induction = <P: (Nat) Prop> (
     n: Nat,
     base: P(.zero),
-    step: (k: Nat, ih: P(k)) => P(.succ(k)),
-): P(n) => match n motive (k => P(k)) {
+    step: (k: Nat, ih: P(k)) P(.succ(k)),
+) P(n) :: match n motive {(k) P(k)} {
     .zero => base,
     .succ(k) with (ih) => step(k, ih),
 };
@@ -225,15 +218,13 @@ nat_induction = <P: Nat => Prop> => (
 
 - Plain `match` is case analysis; `with` binds recursive eliminator results, not constructor payload fields. A recursive constructor field contributes the hypothesis prescribed by the kernel recursor. For ordinary direct recursive fields, one hypothesis per recursive field in declaration order. A function-valued recursive field can contribute a dependent function hypothesis; nested and mutual inductives follow actual generated recursor signatures, not a simplistic field-count algorithm. `with (ih)` is one grouped hypothesis, `(ih1,ih2)` several, `_` discards one. A branch may omit `with` to discard all of its hypotheses. Reject wrong count, types and hypotheses on nonrecursive fields. Match compilation may use the full recursor and ignore unused hypotheses.
 - Recursive results use the chosen motive applied to the smaller recursive input; non-generalized captured variables are fixed. There is no implicit recursive call to the enclosing name. This suffices to express primitive structural recursion without adding a termination checker. More complex well-founded recursion can be defined/proved using user-defined accessibility and inductive elimination; general unrestricted recursive syntax is excluded.
-- `match v motive (x => P(x)) { ... }` supplies an explicit checked motive. Infer a nondependent motive from the expected result, or a dependent motive from a suitable expected type and scrutinee. If inference cannot safely abstract dependencies, require the explicit motive. For indexed families, the motive can take the dependent tuple `(indices..., value)` in backend index order. Its output universe must be allowed by the recursor. Each branch is checked against the motive at that constructor's result indices and constructor value.
+- `match v motive {(x) P(x)} { ... }` supplies an explicit checked motive. Infer a nondependent motive from the expected result, or a dependent motive from a suitable expected type and scrutinee. If inference cannot safely abstract dependencies, require the explicit motive. For indexed families, the motive can take the dependent tuple `(indices, value)`, where `indices` is the index tuple. Its output universe must be allowed by the recursor. Each branch is checked against the motive at that constructor's result indices and constructor value.
 - Dependent elimination must permit explicit abstraction/generalization of dependent locals through function-valued motives (and applying the resulting function). Automatic generalization of dependent locals is a convenience, not necessary to express all eliminators. Support indexed refinement and safe impossible-case analysis; provide an explicit motive route when automatic refinement fails. No unchecked equality transports or arbitrary eliminations from `Prop`.
 
 Example of explicit dependent elimination, without built-in equality:
 
-```typescript
-transport = <A: Type, P: A => Prop, a: A, b: A> =>
-    (h: Eq<A,a>(b), p: P(a)): P(b) =>
-        match h motive ((index, _) => P(index)) {
+```dtl
+transport = <A: Type, P: (A) Prop, a: A, b: A> (h: Eq<A,a>(b), p: P(a)) P(b) :: match h motive {((index), _) P(index)} {
             .refl => p,
         };
 ```
@@ -242,12 +233,12 @@ For an equality family fixed at `a`, the recursor motive sees the varying index 
 
 **Multiple recursive fields:**
 
-```typescript
-Tree = <A: Type>: Type => enum {
+```dtl
+Tree = <A: Type> Type :: enum {
     leaf: A,
     branch: (Tree<A>, Tree<A>),
 };
-mirror = <A: Type> => (t: Tree<A>): Tree<A> => match t {
+mirror = <A: Type> (t: Tree<A>) Tree<A> :: match t {
     .leaf(a) => .leaf(a),
     .branch(l,r) with (il,ir) => .branch(ir,il),
 };
@@ -255,40 +246,38 @@ mirror = <A: Type> => (t: Tree<A>): Tree<A> => match t {
 
 **Mutual and nested elimination:**
 
-```typescript
+```dtl
 mutual {
     Tree: Type = enum { leaf, node: Forest };
     Forest: Type = enum { empty, cons: (Tree, Forest) };
 }
-mirror = (tree: Tree): Tree => match tree motive (_ => Tree) {
+mirror = (tree: Tree) Tree :: match tree motive {(_) Tree} {
     .leaf => .leaf,
     .node(forest) with (result) => .node(result),
 }
-and Forest motive (_ => Forest) {
+and Forest motive {(_) Forest} {
     .empty => .empty,
     .cons(tree, rest) with (t,r) => .cons(t,r),
 };
 ```
 
-The mutual example is a separate fixture from the generic `Tree` example. `and FamilyInstance motive (pattern => type) { ... }` supplies additional motive and minor premises for the recursor's remaining families, including nested auxiliary families. Identify them by instantiated family expression and recursor order (use order to disambiguate repeated instances); require all premises not derivable from the primary cases. For nested types such as a tree containing `List<Tree>`, use `and List<Tree> ...` with its list cases. The exact auxiliary hypothesis types and indexed motive domains come from the backend recursor and must be exposed in diagnostics. Support all valid recursor motive/minor-premise configurations, including function-valued recursive fields and mutual/nested indexed families. If a particular backend cannot express a required configuration through this syntax, report it as an unfinished parity requirement, not silently fall back to exposed `.rec` functions.
+The mutual example is a separate fixture from the generic `Tree` example. `and FamilyInstance motive { (pattern) type } { ... }` supplies additional motive and minor premises for the recursor's remaining families, including nested auxiliary families. Identify them by instantiated family expression and recursor order (use order to disambiguate repeated instances); require all premises not derivable from the primary cases. For nested types such as a tree containing `List<Tree>`, use `and List<Tree> ...` with its list cases. The exact auxiliary hypothesis types and indexed motive domains come from the backend recursor and must be exposed in diagnostics. Support all valid recursor motive/minor-premise configurations, including function-valued recursive fields and mutual/nested indexed families. If a particular backend cannot express a required configuration through this syntax, report it as an unfinished parity requirement, not silently fall back to exposed `.rec` functions.
 
 The compiler must never interpret `with` as access to arbitrary recursive calls. Reduction of a match on a constructor with hypotheses follows kernel iota computation; validate by definitional equality tests, not runtime evaluation.
 
 ## 10. Primitive quotients
 
-Provide Lean-style primitive quotients (not an ordinary inductive encoding and not quotient types with arbitrary representative extraction). `quotient(A,R)` forms the quotient of `A: Sort<u>` by a relation `R: (A,A) => Prop`; use the appropriate backend universe and its native quotient rules. `R` need not already be an equivalence relation. Related representatives are propositionally equal in the quotient; they do not become definitionally equal. A representative is introduced with the contextual constructor `.intro(a)`.
+Provide Lean-style primitive quotients (not an ordinary inductive encoding and not quotient types with arbitrary representative extraction). `quotient(A,R)` forms the quotient of `A: Sort<u>` by a relation `R: (A,A) Prop`; use the appropriate backend universe and its native quotient rules. `R` need not already be an equivalence relation. Related representatives are propositionally equal in the quotient; they do not become definitionally equal. A representative is introduced with the contextual constructor `.intro(a)`.
 
-```typescript
-Quotient = <A: Type, R: (A,A) => Prop>: Type => quotient(A,R);
-class_of = <A: Type, R: (A,A) => Prop> =>
-    (a: A): quotient(A,R) => .intro(a);
+```dtl
+Quotient = <A: Type, R: (A,A) Prop> Type :: quotient(A,R);
+class_of = <A: Type, R: (A,A) Prop> (a: A) quotient(A,R) :: .intro(a);
 ```
 
 The alias is optional, user-written. The primitive itself is universe-polymorphic. For compatibility with the user-defined `Eq` family in §6, provide the explicit source axiom:
 
-```typescript
-quotient_sound: <A: Type, R: (A,A) => Prop, a: A, b: A> =>
-    R(a,b) => Eq<quotient(A,R), class_of<A,R>(a)>(class_of<A,R>(b)) = axiom;
+```dtl
+quotient_sound: <A: Type, R: (A,A) Prop, a: A, b: A> (R(a,b)) Eq<quotient(A,R), class_of<A,R>(a)>(class_of<A,R>(b)) = axiom;
 ```
 
 This is an example of a user assumption, not an automatically inserted declaration. The user may generalize it over universes. Native quotient induction/lift and their kernel computation rules must exist independently of this axiom. Report any use of quotient soundness as an axiom dependency; no source access to a hidden `Quot.sound` is allowed.
@@ -297,24 +286,24 @@ This is an example of a user assumption, not an automatically inserted declarati
 
 **Elimination into `Prop`:** dependent induction works with the usual match and optional motive. No `respect` clause required.
 
-```typescript
-quotient_induction = <A: Type, R: (A,A) => Prop,
-    P: quotient(A,R) => Prop> => (
+```dtl
+quotient_induction = <A: Type, R: (A,A) Prop,
+    P: (quotient(A,R)) Prop> (
     q: quotient(A,R),
-    prove: (a: A) => P(.intro(a)),
-): P(q) => match q {
+    prove: (a: A) P(.intro(a)),
+) P(q) :: match q {
     .intro(a) => prove(a),
 };
 ```
 
 **Elimination into a computational sort:** a nondependent result type requires a compatibility proof via a `respect` clause in the match. The proof checks that the representative branch gives equal results for related representatives. Bind the two representatives and relation proof in that order; derive the expected equality from the actual elaborated representative branch, not from a separate unchecked function.
 
-```typescript
-lift = <A: Type, B: Type, R: (A,A) => Prop> => (
+```dtl
+lift = <A: Type, B: Type, R: (A,A) Prop> (
     q: quotient(A,R),
-    f: A => B,
-    well_defined: (a: A, b: A, h: R(a,b)) => Eq<B,f(a)>(f(b)),
-): B => match q {
+    f: (A) B,
+    well_defined: (a: A, b: A, h: R(a,b)) Eq<B,f(a)>(f(b)),
+) B :: match q {
     .intro(a) => f(a),
     respect (a,b,h) => well_defined(a,b,h),
 };
@@ -326,83 +315,74 @@ Reject missing, invalid or duplicated `respect` clauses for computational elimin
 
 These examples belong in the user's one source file or self-contained test fixtures. No imports, automatic prelude, built-in definitions or name-based proof recognition. Use the definitions in §2 as explicit source declarations where needed. The examples are normative syntax/semantics targets, not compiler-tested code.
 
-```typescript
-exists_intro = <A: Type, P: A => Prop> =>
-    (a: A, proof: P(a)): Exists<A,P> => .intro(a,proof);
+```dtl
+exists_intro = <A: Type, P: (A) Prop> (a: A, proof: P(a)) Exists<A,P> :: .intro(a,proof);
 
-exists_elim = <A: Type, P: A => Prop, R: Prop> => (
-    e: Exists<A,P>, f: (a: A, proof: P(a)) => R,
-): R => match e { .intro(a,proof) => f(a,proof) };
+exists_elim = <A: Type, P: (A) Prop, R: Prop> (
+    e: Exists<A,P>, f: (a: A, proof: P(a)) R,
+) R :: match e { .intro(a,proof) => f(a,proof) };
 
-exists_map = <A: Type, P: A => Prop, Q: A => Prop> => (
-    e: Exists<A,P>, f: (a: A, proof: P(a)) => Q(a),
-): Exists<A,Q> => match e {
+exists_map = <A: Type, P: (A) Prop, Q: (A) Prop> (
+    e: Exists<A,P>, f: (a: A, proof: P(a)) Q(a),
+) Exists<A,Q> :: match e {
     .intro(a,proof) => .intro(a,f(a,proof)),
 };
 
-forall_intro = <A: Type, P: A => Prop> =>
-    (f: (a: A) => P(a)): Forall<A,P> => { prove: f };
+forall_intro = <A: Type, P: (A) Prop> (f: (a: A) P(a)) Forall<A,P> :: { prove: f };
 
-forall_elim = <A: Type, P: A => Prop> =>
-    (all: Forall<A,P>, a: A): P(a) => all.prove(a);
+forall_elim = <A: Type, P: (A) Prop> (all: Forall<A,P>, a: A) P(a) :: all.prove(a);
 
-forall_and = <A: Type, P: A => Prop, Q: A => Prop> =>
-    (p: Forall<A,P>, q: Forall<A,Q>): Forall<A,a => (P(a),Q(a))> => {
-        prove: a => (p.prove(a),q.prove(a)),
+forall_and = <A: Type, P: (A) Prop, Q: (A) Prop> (p: Forall<A,P>, q: Forall<A,Q>) Forall<A,(a) (P(a),Q(a))> :: {
+        prove: (a) (p.prove(a),q.prove(a)),
     };
 
-forall_to_exists = <A: Type, P: A => Prop> =>
-    (a: A, all: Forall<A,P>): Exists<A,P> => .intro(a,all.prove(a));
+forall_to_exists = <A: Type, P: (A) Prop> (a: A, all: Forall<A,P>) Exists<A,P> :: .intro(a,all.prove(a));
 ```
 
 The entire implicit group is supplied in `Exists<A,P>` and `Forall<A,P>`. When using functions like `forall_elim(all,a)`, infer the group from explicit inputs when possible. Inferring an arbitrary higher-order predicate from a single proof is not required; explicit application is the fallback.
 
-```typescript
+```dtl
 true_or_false: True | False = true;
 false_or_true: False | True = true;
 true_and_true: (True,True) = (true,true);
-not_false: Not<False> = { proves_false: f => f };
-not_true_and_false: Not<(True,False)> = { proves_false: (_,f) => f };
+not_false: Not<False> = { proves_false: (f) f };
+not_true_and_false: Not<(True,False)> = { proves_false: ((_,f)) f };
 
-absurd = <P: Prop> => (f: False): P => match f {};
-and_duplicate = <P: Prop> => (p: P) => (p,p);
-implies_const = <P: Prop,Q: Prop> => (p: P,_: Q) => p;
-modus_ponens = <P: Prop,Q: Prop> => (p: P,pq: P => Q) => pq(p);
-implies_trans = <P: Prop,Q: Prop,R: Prop> =>
-    (pq: P => Q,qr: Q => R): (P => R) => p => qr(pq(p));
+absurd = <P: Prop> (f: False) P :: match f {};
+and_duplicate = <P: Prop> (p: P) (p,p);
+implies_const = <P: Prop,Q: Prop> (p: P,_: Q) p;
+modus_ponens = <P: Prop,Q: Prop> (p: P,pq: (P) Q) pq(p);
+implies_trans = <P: Prop,Q: Prop,R: Prop> (pq: (P) Q,qr: (Q) R) {(P) R} :: (p) qr(pq(p));
 
-or_assoc = <P: Prop,Q: Prop,R: Prop> =>
-    (v: (P | Q) | R): P | (Q | R) => match v {
+or_assoc = <P: Prop,Q: Prop,R: Prop> (v: {P | Q} | R) P | {Q | R} :: match v {
         pq: P | Q => match pq { p: P => p, q: Q => q },
         r: R => r,
     };
 
-and_comm_equiv = <P: Prop,Q: Prop>: Equiv<(P,Q),(Q,P)> => {
+and_comm_equiv = <P: Prop,Q: Prop> Equiv<(P,Q),(Q,P)> :: {
     forward: and_comm,
     backward: and_comm,
 };
 
-de_morgan = <P: Prop,Q: Prop>: Equiv<Not<P | Q>,(Not<P>,Not<Q>)> => {
-    forward: n => (
-        { proves_false: p => n.proves_false(p) },
-        { proves_false: q => n.proves_false(q) },
+de_morgan = <P: Prop,Q: Prop> Equiv<Not<P | Q>,(Not<P>,Not<Q>)> :: {
+    forward: (n) (
+        { proves_false: (p) n.proves_false(p) },
+        { proves_false: (q) n.proves_false(q) },
     ),
-    backward: (np,nq) => {
-        proves_false: v => match v {
+    backward: (np,nq) {
+        proves_false: (v) match v {
             p: P => np.proves_false(p),
             q: Q => nq.proves_false(q),
         },
     },
 };
 
-double_negation = <P: Prop> => (nn: Not<Not<P>>): P =>
-    match excluded_middle<P> {
+double_negation = <P: Prop> (nn: Not<Not<P>>) P :: match excluded_middle<P> {
         p: P => p,
         np: Not<P> => absurd(nn.proves_false(np)),
     };
 
-de_morgan_and = <P: Prop,Q: Prop> => (n: Not<(P,Q)>): Not<P> | Not<Q> =>
-    match (excluded_middle<P>,excluded_middle<Q>) {
+de_morgan_and = <P: Prop,Q: Prop> (n: Not<(P,Q)>) Not<P> | Not<Q> :: match (excluded_middle<P>,excluded_middle<Q>) {
         (p: P,q: Q) => absurd(n.proves_false((p,q))),
         (np: Not<P>,_) => np,
         (_,nq: Not<Q>) => nq,
@@ -421,28 +401,28 @@ statementSep  := newline | ';'
 declaration   := ident (':' typeExpr)? '=' expr
 mutualGroup   := 'mutual' '{' (declaration separated by statementSep)+ '}'
 universeDecl  := 'universe' ident (',' ident)*
-block         := '{' (pattern (':' typeExpr)? '=' expr statementSep)* '->' expr '}'
-arrow         := arrowHead (':' resultType)? '=>' expr  // right associative
-arrowHead     := patternOrType | '<' binderOrPatternList '>'
+block         := '{' (pattern (':' typeExpr)? '=' expr statementSep)* expr '}'
+function      := functionInput expr                       // right associative
+functionInput := '(' tupleContents? ')' | '<' binderOrPatternList '>'
 union         := tighterExpr ('|' tighterExpr)*         // left associative
 application   := primary (call | implicitArgs | projection | levelArgs)*
 call          := '(' tupleContents? ')'
 implicitArgs  := '<' tupleContents '>'
 levelArgs     := '@<' levelList '>'
 match         := 'match' expr motive? arms supplementary*
-motive        := 'motive' '(' expr ')'
+motive        := 'motive' '{' expr '}'
 arm           := pattern ('with' '(' patternList ')')? '=>' expr
 respectArm    := 'respect' '(' patternList ')' '=>' expr
 arms          := '{' (arm | respectArm separated by commas or newlines)* '}'
 supplementary := 'and' familyExpr motive arms
-ascription    := expr 'as' typeExpr
+ascription    := typeExpr '::' expr
 ```
 
-`struct`/`enum` nominal RHS, indexed enum signatures, and level expressions have their own small grammar. The grammar above is schematic, not a claim that `arrowHead` can be disambiguated lexically. Preserve shared surface AST nodes for arrows, tuples and patterns where needed. Use a Pratt parser or recursive descent; keep source spans through elaboration.
+`struct`/`enum` nominal RHS, indexed enum signatures, and level expressions have their own small grammar. The parser shares the tuple grammar between tuple literals, explicit function inputs, and calls. A leading tuple followed by a body starts a function. A tuple after a callee passes arguments. Braces group expressions and enclose blocks.
 
-**Arrow resolution:** a type position or expected universe selects Pi formation; a valid binder pattern in an expected function value position selects lambda. In inferred value bindings, prefer lambda for syntactically valid binding patterns and require enough input annotations. A lambda can return types (predicate); do not decide from the body's result alone. An ambiguous type-valued alias requires universe annotation. Explicit `(pattern): Result => body` / `<binders>: Result => body` annotations delimit the result before the next unparenthesized top-level arrow; parenthesize function result types when necessary. Type-position arrows include the entire right-associated type. Nominal parameter prefix followed by `enum`/`struct` is recognized as a declaration-form expression, including `enum (indices): Sort` when indexed. This avoids mistaking it for an ordinary lambda creating types dynamically.
+A type position or expected universe selects Pi formation. An expected function type selects a function value. In an inferred value binding, a valid binder pattern defaults to a function value and requires enough input annotations to synthesize its type. A lambda can return types. Use a universe annotation to select a function type for an ambiguous alias. Nominal declarations recognize a terminal `Sort :: struct` or `Sort :: enum` beneath function inputs, and indexed enums also support `enum (indices): Sort`.
 
-**Parsing details**. Tuple/grouping nodes are shared and typed patterns bind left-to-right. `{ field: expr }` is a record literal and `{ name: Type = value; -> name }` is a block. Empty braces require an expected record type. The `match` scrutinee ends before `motive` or the arm block. Supplementary blocks belong to the same match. Allow trailing commas in groups, tuples, record and enum lists, and arms. A newline can separate list items and definitions. It continues the expression after an operator that requires a right operand. Indentation informs delimiter diagnostics. `as` binds more tightly than `|` and `=>`. Parenthesize complex ascribed types. Typed patterns and explicit result annotations reserve a top-level `=>` as their delimiter. Angle applications are ordinary postfix implicit applications except in universe formation syntax. The language has no namespace token, declaration generic suffix, or numeric term token. An identifier's spelling does not grant logical powers.
+A block may end in a bare expression, following zero or more local definitions. A nonempty record literal uses named fields such as `{ field: value }`; empty braces require an expected record type. The match subject ends before `motive` or the arm block. Commas and newlines separate list entries. A line break after an operator that requires a right operand continues the expression. Start a function body on the same line as its input delimiter. Unions bind more tightly than `::`; group a function type with braces to use it on the left of `::`.
 
 **Elaboration:** implement bidirectional inference/checking, scoped metavariables, capture-avoiding substitution, occurs checks, reduction as needed and unification using definitional equality. Maintain rigid abstract parameter contexts; speculate on sum injections with transactional constraints. Resolve contextual constructor names only against expected types or other actual constraints. Check tuple component dependencies left-to-right. Translate matches into checked recursors, respecting all motive/minor-premise signatures, coverage, positivity, and elimination restrictions. Do not use the backend's standard-library proof search or automatically select axioms. Maintain original declaration/constructor names for diagnostics and type printing. Allow a backend-term dump to aid debugging without exposing a recursor syntax to source programs.
 
@@ -472,34 +452,31 @@ Build automated positive and negative fixtures, each a single file with all its 
 
 Example negative declarations (each in its own fixture with prerequisites defined by source):
 
-```typescript
+```dtl
 wrong: False = .intro;
 
-leak = <A: Type,P: A => Prop> => (e: Exists<A,P>): A =>
-    match e { .intro(a,_) => a };
+leak = <A: Type,P: (A) Prop> (e: Exists<A,P>) A :: match e { .intro(a,_) => a };
 
-wrong_witness = <A: Type,P: A => Prop> =>
-    (a: A,b: A,p: P(a)): Exists<A,P> => .intro(b,p);
+wrong_witness = <A: Type,P: (A) Prop> (a: A,b: A,p: P(a)) Exists<A,P> :: .intro(b,p);
 
-ambiguous = <P: Prop,Q: Prop,R: Prop> => (p: P): (P | Q) | (P | R) => p;
+ambiguous = <P: Prop,Q: Prop,R: Prop> (p: P) {P | Q} | {P | R} :: p;
 
-incomplete = <P: Prop,Q: Prop> => (v: P | Q): P => match v { p: P => p };
+incomplete = <P: Prop,Q: Prop> (v: P | Q) P :: match v { p: P => p };
 
 loop: False = loop;
-Bad: Type = enum { intro: Bad => False };
+Bad: Type = enum { intro: (Bad) False };
 U: Type = Type;
 
-unwrap = <A: Type,R: (A,A) => Prop> => (q: quotient(A,R)): A =>
-    match q { .intro(a) => a };
+unwrap = <A: Type,R: (A,A) Prop> (q: quotient(A,R)) A :: match q { .intro(a) => a };
 ```
 
 Test definitional reduction using an equality family and reflexivity rather than built-in numbers or evaluator. E.g. in a fixture defining `Nat`, `Eq` and `add`:
 
-```typescript
+```dtl
 add_computes: Eq<Nat,add(.succ(.zero),.zero)>(.succ(.zero)) = .refl;
 ```
 
-Also test universe-general identity, e.g. `universe u; id = <A: Sort<u>> => (x: A) => x;`, at both proof and data universes. The syntax for universe specialization is an explicit engineering default described in §8. Test native quotient lift reduction with a constant branch whose respect proof is reflexivity. For mutual/nested induction, include a concrete source proof requiring the generated recursive hypotheses, not just parser acceptance of supplementary cases.
+Also test universe-general identity, e.g. `universe u; id = <A: Sort<u>> (x: A) x;`, at both proof and data universes. The syntax for universe specialization is an explicit engineering default described in §8. Test native quotient lift reduction with a constant branch whose respect proof is reflexivity. For mutual/nested induction, include a concrete source proof requiring the generated recursive hypotheses, not just parser acceptance of supplementary cases.
 
 Diagnostics must include file/line/column, expected and actual type where known, and useful reason. For ambiguous injections show alternative types/paths, not hidden constructor names. For induction show expected motive or hypothesis types; for quotient lifting show the required compatibility equality; for proof elimination explain the restriction. Print inferred declaration types and implicit binders in source syntax where possible. Never suggest untrusted casts or hidden axioms as automatic fixes.
 
@@ -536,7 +513,7 @@ Deliver a VS Code extension specifically for this language, with syntax highligh
 ### 16.1 Extension and syntax highlighting
 
 - Register the language ID, file extension, language configuration and a TextMate grammar. Highlight source immediately, without waiting for a language server or a successful type check. Use standard theme-compatible scopes rather than hard-coded colors.
-- Highlight comments, identifiers, `Prop`, `Type`, `Sort`, `universe`, `enum`, `struct`, `mutual`, `match`, `motive`, `with`, `and`, `respect`, `quotient`, `axiom`, `as`, arrows, `->` block results, union separators, implicit binders and applications, contextual constructor tags, fields, tuple delimiters and universe levels. Distinguish declaration, binder, constructor and field names where lexical context permits. Treat decimal numerals as valid only in level syntax.
+- Highlight comments, identifiers, `Prop`, `Type`, `Sort`, `universe`, `enum`, `struct`, `mutual`, `match`, `motive`, `with`, `and`, `respect`, `quotient`, `axiom`, `::` ascriptions, match-arm arrows, union separators, implicit binders and applications, contextual constructor tags, fields, tuple delimiters and universe levels. Distinguish declaration, binder, constructor and field names where lexical context permits. Treat decimal numerals as valid only in level syntax.
 - Configure comment toggling, bracket matching and sensible auto-closing/indentation. Angle brackets must work with nested implicit arguments and `=>`; do not treat the arrow's `>` as a closing angle bracket. Highlight incomplete or invalid source without losing the rest of the file. Semantic tokens are optional; if supplied, derive them from the compiler's resolved symbols, not a separate type system.
 
 ### 16.2 Architecture and document lifecycle
@@ -563,7 +540,7 @@ Completion inserts legal surface syntax, not placeholders masquerading as proofs
 Use automated grammar/tokenization tests and LSP integration tests against the real server; also include a VS Code extension-host smoke test or documented reproducible manual installation and interaction check. Use self-contained source fixtures (including the user's exercise file if available), never an implicitly loaded logic library. At minimum verify:
 
 - Syntax highlighting covers implicit arrows, nested angle arguments, dependent tuples, contextual constructors, typed patterns, induction, quotient clauses and comments, including incomplete input.
-- Hover shows the inferred type of `identity = <P: Prop> => (p: P) => p;`, the type of `p`, and the dependent proof type in an `Exists` constructor or match. Hover on a `with` hypothesis shows the motive instantiated at the recursive field. Hover on an axiom identifies it as such.
+- Hover shows the inferred type of `identity = <P: Prop> (p: P) p;`, the type of `p`, and the dependent proof type in an `Exists` constructor or match. Hover on a `with` hypothesis shows the motive instantiated at the recursive field. Hover on an axiom identifies it as such.
 - Completion in an empty document offers only primitives/keywords; after user declarations it offers in-scope names. Test contextual `.intro`, `.refl`, record fields, receiver projections, local shadowing and absence of backend names. Test completion with incomplete syntax and an expected type.
 - Go-to-definition lands on the exact declaration, local binder, constructor tag or field definition, including a shadowed binder and a dependent pattern. Built-in primitives without source spans return no invented location.
 - Editing a valid proof to contain the wrong witness or an ambiguous injection publishes a diagnostic; correcting the unsaved buffer clears it. Rapid edits do not publish old results. Unicode comments before a symbol do not shift hover/definition ranges. Two open files remain semantically isolated.

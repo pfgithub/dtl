@@ -28,16 +28,16 @@ function tokenAt(line, tokens, word) {
 test('DTL grammar highlights nested angles, Unicode comments and dependent forms', async () => {
     const g = await grammar();
     const source = [
-        'identity = <A: Sort<max(0, u)>, P: (a: A) => Prop> => (a: A, p: P(a)) => p;',
-        'wrapped = Outer<Inner<Flag>, x => Inner<Flag>>(x);',
-        'match (f,g) motive (x => Type) {',
+        'identity = <A: Sort<max(0, u)>, P: (a: A) Prop> (a: A, p: P(a)) p;',
+        'wrapped = Outer<Inner<Flag>, (x) Inner<Flag>>(x);',
+        'match (f,g) motive {(x) Type} {',
         '    .node((p: P,q)) with (ih) => ih, // 🐚',
         '    respect (a,b,h) => .refl,',
         '};',
         'open = Exists<A,',
-        '    predicate => predicate;',
+        '    (predicate) predicate;',
         'after: Type = 12;',
-        'block = { value = after; -> value }',
+        'block = { value = after; Type :: value }',
     ];
     let state = textmate.INITIAL;
     const results = source.map(line => {
@@ -52,7 +52,7 @@ test('DTL grammar highlights nested angles, Unicode comments and dependent forms
     has(0, 'Sort', 'storage.type.dtl');
     has(0, '0', 'constant.numeric.integer.dtl');
     has(0, 'max', 'support.function.universe.dtl');
-    has(1, '=>', 'keyword.operator.function.dtl');
+    has(3, '=>', 'keyword.operator.match.dtl');
     has(1, 'Flag>>', 'meta.implicit.dtl');
     has(2, 'motive', 'keyword.control.dtl');
     has(3, 'node', 'entity.name.tag.constructor.dtl');
@@ -63,6 +63,6 @@ test('DTL grammar highlights nested angles, Unicode comments and dependent forms
     has(4, 'refl', 'entity.name.tag.constructor.dtl');
     has(8, 'after', 'entity.name.function.dtl');
     has(8, '12', 'invalid.illegal.number.dtl');
-    has(9, '->', 'keyword.control.return.dtl');
+    has(9, '::', 'keyword.operator.ascription.dtl');
     assert.ok(!tokenAt(source[8], results[8], 'after').includes('meta.implicit.dtl'));
 });

@@ -37,12 +37,12 @@ class SourceError(Exception):
 IDENT = r"(?:[^\W\d]|_)(?:\w)*"
 KEYWORDS = frozenset("""
     Prop Type Sort universe enum struct mutual match motive with and respect
-    quotient axiom as sorry
+    quotient axiom sorry
 """.split())
 NEWLINE = "\n"
 PAIRS = {"(": ")", "{": "}", "<": ">"}
 CLOSERS = frozenset(PAIRS.values())
-TOKEN = re.compile(rf"//[^\r\n]*|\r\n|[\r\n]|[^\S\r\n]+|=>|->|{IDENT}|[0-9]+|.", re.UNICODE)
+TOKEN = re.compile(rf"//[^\r\n]*|\r\n|[\r\n]|[^\S\r\n]+|=>|::|{IDENT}|[0-9]+|.", re.UNICODE)
 
 
 def scan(source):
@@ -64,6 +64,7 @@ class Parser:
         self.source_tokens = scan(source)
         self.tokens = list(syntax_tokens(self.source_tokens, len(source)))
         self.i = 0
+        self.function_bodies = set()
 
     @cached_property
     def layout(self):
@@ -234,10 +235,10 @@ class Parser:
         value = self.binding_value(allow_axiom=True)
         return self.node("decl", name.start, name, annotation, value)
 
-    def annotation(self):
+    def annotation(self, typed=False):
         if self.accept(":"):
             self.newlines()
-            return self.expr()
+            return self.expr(typed=typed)
         return None
 
     def binding_value(self, allow_axiom=False):
@@ -247,41 +248,39 @@ class Parser:
             return self.node("axiom", token.start)
         return self.expr()
 
-    def expr(self, arrow=True, typed=False, result=True, union=True):
-        head = self.postfix()
-        if self.accept("as"):
-            self.newlines()
-            head = self.node("as", head.start, head, self.expr(False, union=False))
+    def expr(self, functions=True, typed=False, ascription=True, union=True, stop_brace=False):
+        head = self.postfix(functions, stop_brace)
         while union and self.accept("|"):
             self.newlines()
-            right = self.expr(False, union=False)
+            right = self.expr(functions, ascription=False, union=False, stop_brace=stop_brace)
             head = self.node("sum", head.start, head, right)
-        annotation = None
+        if ascription and self.accept("::"):
+            self.newlines()
+            value = self.expr(functions, stop_brace=stop_brace)
+            head = self.node("ascription", head.start, head, value)
         if typed and self.accept(":"):
             self.newlines()
-            return self.node("typed", head.start, head, self.expr(arrow))
-        if self.at(":") and arrow and result:
-            old = self.i
-            self.take()
-            self.newlines()
-            annotation = self.expr(False)
-            if not (arrow and self.at("=>")):
-                self.i = old
-                annotation = None
-        if arrow and self.accept("=>"):
-            self.newlines()
-            return self.node("arrow", head.start, head, annotation, self.expr())
+            return self.node("typed", head.start, head, self.expr(stop_brace=stop_brace))
         return head
 
-    def postfix(self):
+    def starts_body(self, stop_brace):
+        text = self.token.text
+        if text == "{":
+            return not stop_brace
+        return text in ("(", "<", ".", "Prop", "Type", "Sort", "enum", "struct",
+                        "match", "quotient", "sorry") or (
+            text not in KEYWORDS and re.fullmatch(IDENT, text) is not None)
+
+    def postfix(self, functions, stop_brace):
         head = self.primary()
+        if functions and head.kind in ("tuple", "group") and self.starts_body(stop_brace):
+            self.function_bodies.add(self.token.start)
+            body = self.expr(stop_brace=stop_brace)
+            return self.node("function", head.start, head, body)
         while True:
             if token := self.accept("("):
-                args, trailing = self.series(")", lambda: self.expr(typed=True))
-                if len(args) == 1 and not trailing:
-                    value = args[0]
-                else:
-                    value = self.node("tuple", token.start, args)
+                args, _ = self.series(")", lambda: self.expr(typed=True))
+                value = self.node("tuple", token.start, args)
                 head = self.node("call", head.start, head, value)
             elif self.accept("<"):
                 args, _ = self.series(">", self.expr)
@@ -325,13 +324,11 @@ class Parser:
             return self.node("hole", token.start)
         if token.text in ("(", "<"):
             close = ")" if token.text == "(" else ">"
-            items, trailing = self.series(close, lambda: self.expr(typed=True))
+            items, _ = self.series(close, lambda: self.expr(typed=True))
             if token.text == "<":
                 if not items:
                     raise SourceError("empty implicit group", token.start, token.end)
                 return self.node("group", token.start, items)
-            if len(items) == 1 and not trailing:
-                return self.node("paren", token.start, items[0])
             return self.node("tuple", token.start, items)
         if token.text == ".":
             return self.node("ctor", token.start, self.name())
@@ -339,7 +336,7 @@ class Parser:
             return self.brace(token)
         if token.text == "match":
             self.newlines()
-            subject = self.expr()
+            subject = self.expr(stop_brace=True)
             motive = self.motive()
             self.newlines()
             self.need("{")
@@ -364,7 +361,7 @@ class Parser:
                 self.newlines()
                 self.need(":")
                 self.newlines()
-                sort = self.expr(False)
+                sort = self.expr(False, stop_brace=True)
             self.newlines()
             self.need("{")
             if token.text == "struct":
@@ -387,35 +384,34 @@ class Parser:
         if self.accept("}"):
             return self.node("empty", opening.start)
         bindings = []
-        while not self.at("->"):
-            if self.at("}"):
-                self.fail("expected '->' and a block result")
+        while not self.at("}"):
             if self.token.text in CLOSERS or not self.token.text:
                 self.missing_close("}")
-            pattern = self.expr(False)
-            annotation = self.annotation()
-            if (not bindings and pattern.kind == "name" and pattern.args[0].text != "_"
-                    and annotation and not self.at("=")):
-                fields, _ = self.series("}", self.field, ((pattern.args[0], annotation),))
+            item = self.expr()
+            annotation = self.annotation(typed=True)
+            if annotation and not self.at("=") and not bindings and item.kind == "name":
+                fields, _ = self.series("}", self.field, ((item.args[0], annotation),))
                 return self.node("record", opening.start, fields)
-            if not self.at("="):
-                self.fail("expected '=' for a definition or '->' before the block result")
-            value = self.binding_value()
-            self.statement_end("}")
-            bindings.append((pattern, annotation, value))
-        self.need("->")
-        self.newlines()
-        value = self.expr()
-        self.accept(";")
-        self.newlines()
-        self.need("}")
-        return self.node("block", opening.start, tuple(bindings), value)
+            if self.at("="):
+                value = self.binding_value()
+                self.statement_end("}")
+                bindings.append((item, annotation, value))
+                continue
+            if annotation:
+                self.fail("expected '=' after the local type annotation")
+            self.accept(";")
+            self.newlines()
+            self.need("}")
+            if not bindings:
+                return self.node("grouped", opening.start, item)
+            return self.node("block", opening.start, tuple(bindings), item)
+        self.fail("expected a block result")
 
     def field(self):
         name = self.name()
         self.need(":")
         self.newlines()
-        return name, self.expr()
+        return name, self.expr(typed=True)
 
     def constructor(self, indexed):
         name = self.name()
@@ -435,12 +431,9 @@ class Parser:
     def motive(self):
         if not self.accept_after_lines("motive"):
             return None
-        self.need("(")
         self.newlines()
-        result = self.expr()
-        self.newlines()
-        self.need(")")
-        return result
+        self.need("{")
+        return self.brace(self.tokens[self.i - 1])
 
     def arm(self):
         if token := self.accept("respect"):

@@ -13,8 +13,8 @@ BOOL = "Flag: Type = enum { on, off };\n"
 TRUE = "True: Prop = enum { intro };\ntrue: True = .intro;\n"
 FAMILIES = """
 Flag: Type = enum { on, off };
-Exists = <A: Type,P: A => Prop>: Prop => enum { intro: (a: A, P(a)) };
-Eq = <A: Type,a: A> => enum (b: A): Prop { refl: Eq<A,a>(a) };
+Exists = <A: Type,P: (A) Prop> Prop :: enum { intro: (a: A, P(a)) };
+Eq = <A: Type,a: A> enum (b: A): Prop { refl: Eq<A,a>(a) };
 """
 
 
@@ -75,54 +75,80 @@ class CheckerTests(unittest.TestCase):
     def test_sorry_checks_each_position_and_tracks_dependencies(self):
         source = FAMILIES + """
         Other: Type = enum { tag }
-        pair = <P: Prop> => (other: Other): (Flag, P) => {
+        pair = <P: Prop> (other: Other) (Flag, P) :: {
             flag: Flag = sorry
-            -> (flag, sorry)
+            (flag, sorry)
         }
-        reuse = <P: Prop> => pair<P>(.tag)
-        by_case = (flag: Flag): Flag => match flag {
+        reuse = <P: Prop> pair<P>(.tag)
+        by_case = (flag: Flag) Flag :: match flag {
             .on => sorry
             .off => sorry
         }
-        infer_case = (flag: Flag) => match flag {
+        infer_case = (flag: Flag) match flag {
             .on => sorry
             .off => flag
         }
-        id = <A: Type> => (x: A) => x
+        id = <A: Type> (x: A) x
         inferred: Flag = id(sorry)
         """
         data = self.good(source)
         for name in ("pair", "reuse", "by_case", "infer_case", "inferred"):
             self.assertEqual(data[name]["axioms"], ["sorry"])
         self.assertEqual(data["id"]["axioms"], [])
-        self.bad(source + "bad: (Flag, Flag) = (sorry, (.tag as Other));", "type mismatch")
-        self.bad(source + "bad: Flag = { unused: Flag = sorry; -> missing };", "unknown name")
-        self.bad(source + "bad: Flag = match (.on as Flag) { .on => sorry };", "missing")
+        self.bad(source + "bad: (Flag, Flag) = (sorry, {Other :: .tag});", "type mismatch")
+        self.bad(source + "bad: Flag = { unused: Flag = sorry; missing };", "unknown name")
+        self.bad(source + "bad: Flag = match {Flag :: .on} { .on => sorry };", "missing")
         self.bad(source + "bad: Eq<Flag,sorry>(sorry) = .refl;", "constructor has type")
         self.bad(source + "bad = sorry;", "failed to infer definition type")
 
-    def test_newline_definitions_and_explicit_block_results(self):
+    def test_newline_definitions_and_block_results(self):
         data = self.good(BOOL + """
         Empty: Type = struct {}
         empty: Empty = {}
-        unit_value: () = { -> () }
+        unit_value: () = { () }
         typed_pattern = {
-            (flag: Flag) = .on
-            -> flag
+            flag: Flag = .on
+            flag
         }
-        flip = (flag: Flag): Flag => match flag {
-            .on => { -> .off }
+        flip = (flag: Flag) Flag :: match flag {
+            .on => { .off }
             .off => .on
         }
-        run = (flag: Flag): Flag => {
+        run = (flag: Flag) Flag :: {
             (first, second) = (flag, flag)
             first: Flag = flip(second)
-            -> first
+            first
         }
         value = run(.on)
         """)
         self.assertEqual(data["value"]["type"], "Flag")
         self.bad("bad = {}", "empty braces require a record type")
+
+    def test_shared_function_and_tuple_syntax(self):
+        data = self.good(BOOL + """
+        Endo: Type = (Flag) Flag
+        identity: Endo = (x) x
+        singleton: (Flag) = (.on)
+        via_group = {identity}(.off)
+        via_literal = {(x: Flag) Flag :: x}(.on)
+        tuple_body: (Flag) (Flag) = (x)(x)
+        tuple_result = tuple_body(.on)
+        value = match {singleton} { (x) => x }
+        first = ((x: Flag, y: Flag)) x
+        nested = first((.on, .off))
+        with_motive = match via_group motive {(_) Flag} { .on => .off, .off => .on }
+        constant = () Flag :: .on
+        unit_call = constant()
+        Poly = <A: Type> (x: A) x
+        implicit_call = Poly<Flag>(.on)
+        Exists = <A: Type> (P: (A) Prop) Prop :: enum {
+          intro: (witness: A, proof: P(witness))
+        }
+        """)
+        self.assertEqual(data["identity"]["type"], "Endo")
+        self.assertEqual(data["tuple_result"]["type"], "(Flag)")
+        for name in ("via_group", "via_literal", "value", "nested", "with_motive", "unit_call", "implicit_call"):
+            self.assertEqual(data[name]["type"], "Flag")
 
     def test_name_isolation_and_surface_rejections(self):
         for name in ("True", "False", "Nat", "Eq", "Classical", "PSigma", "sorryAx"):
@@ -137,12 +163,12 @@ class CheckerTests(unittest.TestCase):
 
     def test_application_and_universes(self):
         cases = [
-            (TRUE + "swap = (p: True,q: True) => (q,p); bad = swap(true);", "expected|mismatch"),
+            (TRUE + "swap = (p: True,q: True) (q,p); bad = swap(true);", "expected|mismatch"),
             (BOOL + "bad: ((Flag,Flag),Flag) = (.on,.on,.on);", "arity"),
-            (TRUE + "bad = x => (x as True);", "expected function"),
-            (BOOL + "f = <A: Type,B: Type> => (x: A) => x; bad = f<Flag>;", "entire implicit group"),
-            (BOOL + "f = <A: Type,B: Type> => (x: A) => x; bad = f(.on);", "expected type|metavariable|resolve"),
-            ("universe u,v; f = <A: Sort<u>,B: Sort<v>> => (x: A) => x; bad = f@<0>;",
+            (TRUE + "bad = (x) {{True :: x}};", "expected function"),
+            (BOOL + "f = <A: Type,B: Type> (x: A) x; bad = f<Flag>;", "entire implicit group"),
+            (BOOL + "f = <A: Type,B: Type> (x: A) x; bad = f(.on);", "expected type|metavariable|resolve"),
+            ("universe u,v; f = <A: Sort<u>,B: Sort<v>> (x: A) x; bad = f@<0>;",
              "all.*universe"),
             ("bad: Type = Type;", "type mismatch"),
             ("bad: Sort<q> = Prop;", "unknown universe"),
@@ -156,30 +182,29 @@ class CheckerTests(unittest.TestCase):
             (FAMILIES + "bad = .on;", "expected type"),
             (BOOL + "bad: Flag = .unknown;", "unknown constructor"),
             (BOOL + "Pair: Type = struct { a: Flag, b: Flag }; bad: Pair = { a: .on };", "missing record"),
-            (FAMILIES + "bad = <A: Type,P: A => Prop> => (a: A,b: A,h: P(a)): Exists<A,P> => .intro(b,h);",
+            (FAMILIES + "bad = <A: Type,P: (A) Prop> (a: A,b: A,h: P(a)) Exists<A,P> :: .intro(b,h);",
              "type mismatch"),
-            (FAMILIES + "bad = <A: Type,P: A => Prop> => (e: Exists<A,P>): A => match e { .intro(a,_) => a };",
+            (FAMILIES + "bad = <A: Type,P: (A) Prop> (e: Exists<A,P>) A :: match e { .intro(a,_) => a };",
              "elimination|eliminate"),
-            (TRUE + BOOL + "S: Prop = struct { x: Flag, h: True }; bad = (s: S): Flag => s.x;",
+            (TRUE + BOOL + "S: Prop = struct { x: Flag, h: True }; bad = (s: S) Flag :: s.x;",
              "elimination"),
-            (BOOL + "Other: Type = enum { tag }; bad = (f: Flag) => match f {"
-             ".off => (.off as (Flag | Other)), .on => (.on as Flag) };", "type mismatch|expected"),
-            ("Bad: Type = enum { intro: Bad => Bad };", "positive|recursive"),
-            (BOOL + "bad = (.on as Flag | Flag);", "ascription|type|ambiguous"),
-            (BOOL + "bad = (x: Flag): Flag | Flag => x;", "ambiguous sum"),
-            ("bad = <P: Prop,Q: Prop,R: Prop> => (x: P): (P | Q) | (P | R) => x;", "ambiguous sum"),
-            ("bad = <P: Prop,Q: Prop> => (x: P | Q): P => match x { p: P => p };",
+            (BOOL + "Other: Type = enum { tag }; bad = (f: Flag) match f {.off => {Flag | Other :: .off}, .on => {Flag :: .on} };", "type mismatch|expected"),
+            ("Bad: Type = enum { intro: (Bad) Bad };", "positive|recursive"),
+            (BOOL + "bad = {{Flag :: .on} | Flag};", "ascription|type|ambiguous"),
+            (BOOL + "bad = (x: Flag) Flag | Flag :: x;", "ambiguous sum"),
+            ("bad = <P: Prop,Q: Prop,R: Prop> (x: P) {P | Q} | {P | R} :: x;", "ambiguous sum"),
+            ("bad = <P: Prop,Q: Prop> (x: P | Q) P :: match x { p: P => p };",
              "missing"),
-            ("bad = <P: Prop,Q: Prop,R: Prop> => (x: (P,Q) | (P,R)): P => match x { (p,q: Q) => p };",
+            ("bad = <P: Prop,Q: Prop,R: Prop> (x: (P,Q) | (P,R)) P :: match x { (p,q: Q) => p };",
              "missing"),
-            ("bad = <P: Prop,Q: Prop,R: Prop> => (x: (P,Q) | (P,R)): P => match x { (p,q: P) => p };",
+            ("bad = <P: Prop,Q: Prop,R: Prop> (x: (P,Q) | (P,R)) P :: match x { (p,q: P) => p };",
              "pattern matches no direct sum alternative"),
-            (BOOL + "bad = (x: Flag): Flag => match x { _ => .on, .on => .off };",
+            (BOOL + "bad = (x: Flag) Flag :: match x { _ => .on, .on => .off };",
              "redundant|unreachable"),
-            (BOOL + "bad = (.on: Flag) => .on;", "irrefutable"),
-            (BOOL + "bad = (v: Flag): Flag => match v { .on with (ih) => ih, .off => .off };",
+            (BOOL + "bad = (.on: Flag) .on;", "irrefutable"),
+            (BOOL + "bad = (v: Flag) Flag :: match v { .on with (ih) => ih, .off => .off };",
              "expected 0 induction hypotheses"),
-            (FAMILIES + "bad = (h: Eq<Flag,.on>(.off)): Eq<Flag,.on>(.off) => .refl;",
+            (FAMILIES + "bad = (h: Eq<Flag,.on>(.off)) Eq<Flag,.on>(.off) :: .refl;",
              "constructor has type"),
         ]
         for source, message in cases:
@@ -189,58 +214,58 @@ class CheckerTests(unittest.TestCase):
     def test_structural_sum_patterns(self):
         self.good(FAMILIES + """
         Other: Type = enum { tag }
-        Box = (A: Type): Type => struct { value: A }
-        Case = (A: Type): Type => enum { wrap: A }
+        Box = (A: Type) Type :: struct { value: A }
+        Case = (A: Type) Type :: enum { wrap: A }
 
-        from_record = (v: Box(Flag) | Box(Other)): Flag => match v {
-            { value: (f: Flag) } => f
-            { value: (x: Other) } => .off
+        from_record = (v: Box(Flag) | Box(Other)) Flag :: match v {
+            { value: f: Flag } => f
+            { value: x: Other } => .off
         }
-        record_left: Eq<Flag, .on>(from_record({ value: .on } as Box(Flag))) = .refl
-        record_right: Eq<Flag, .off>(from_record({ value: .tag } as Box(Other))) = .refl
+        record_left: Eq<Flag, .on>(from_record({Box(Flag) :: { value: .on }})) = .refl
+        record_right: Eq<Flag, .off>(from_record({Box(Other) :: { value: .tag }})) = .refl
 
-        from_constructor = (v: Case(Flag) | Case(Other)): Flag => match v {
+        from_constructor = (v: Case(Flag) | Case(Other)) Flag :: match v {
             .wrap(x: Other) => .off
             .wrap(f: Flag) => f
         }
-        constructor_left: Eq<Flag, .on>(from_constructor(.wrap(.on) as Case(Flag))) = .refl
-        constructor_right: Eq<Flag, .off>(from_constructor(.wrap(.tag) as Case(Other))) = .refl
+        constructor_left: Eq<Flag, .on>(from_constructor({Case(Flag) :: .wrap(.on)})) = .refl
+        constructor_right: Eq<Flag, .off>(from_constructor({Case(Other) :: .wrap(.tag)})) = .refl
 
-        all_records = (v: Box(Flag) | Box(Other)): Flag => match v {
+        all_records = (v: Box(Flag) | Box(Other)) Flag :: match v {
             { value: _ } => .on
         }
-        whole_sum = (v: Flag | Other): Flag | Other => match v { whole => whole }
+        whole_sum = (v: Flag | Other) Flag | Other :: match v { whole => whole }
         """)
 
     def test_bare_sum_fallback_binding(self):
         data = self.good("""
         False: Prop = enum {}
-        Not = (P: Prop): Prop => struct { contradiction: P => False }
-        missing_middle: (P: Prop) => P | Not(P) = axiom
-        False.prove_anything = <P: Prop> => (h: False): P => match h {}
+        Not = (P: Prop) Prop :: struct { contradiction: (P) False }
+        missing_middle: (P: Prop) P | Not(P) = axiom
+        False.prove_anything = <P: Prop> (h: False) P :: match h {}
 
-        double_negation_elim = (P: Prop) => (not_not_p: Not(Not(P))) => {
+        double_negation_elim = (P: Prop) (not_not_p: Not(Not(P))) {
             p_or_not_p = missing_middle(P)
-            -> match p_or_not_p {
+            match p_or_not_p {
                 p: P => p
                 not_p => {
                     false = not_not_p.contradiction(not_p)
-                    -> False.prove_anything(false)
+                    False.prove_anything(false)
                 }
             }
         }
-        keep_whole = (P: Prop, Q: Prop) => (v: P | Q): P | Q => match v {
+        keep_whole = (P: Prop, Q: Prop) (v: P | Q) P | Q :: match v {
             p: P => p
             whole => match whole { p: P => p, q: Q => q }
         }
         """)
         proof = data["double_negation_elim"]
-        self.assertEqual(proof["type"], "(P: Prop) => Not(Not(P)) => P")
+        self.assertEqual(proof["type"], "(P: Prop) (Not(Not(P))) P")
         self.assertEqual(list(map(source_names, proof["axioms"])), ["missing_middle"])
         self.bad(BOOL + """
         Other: Type = enum { tag }
-        consume = (_: Other): Flag => .off
-        bad = (v: Flag | Other): Flag => match v {
+        consume = (_: Other) Flag :: .off
+        bad = (v: Flag | Other) Flag :: match v {
             .on => .on
             fallback => consume(fallback)
         }
@@ -249,13 +274,12 @@ class CheckerTests(unittest.TestCase):
     def test_quotient_boundaries(self):
         declarations = (FIXTURES / "quotients.dt").read_text().split("constant =")[0]
         cases = [
-            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => a };", "requires a respect"),
-            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => a, respect (a,b,h) => .refl };",
+            ("bad = (q: Quotient<Flag,R>) Flag :: match q { .intro(a) => a };", "requires a respect"),
+            ("bad = (q: Quotient<Flag,R>) Flag :: match q { .intro(a) => a, respect (a,b,h) => .refl };",
              "constructor has type"),
-            ("bad = (q: Quotient<Flag,R>): True => match q { .intro(a) => .intro, respect (a,b,h) => h };",
+            ("bad = (q: Quotient<Flag,R>) True :: match q { .intro(a) => .intro, respect (a,b,h) => h };",
              "do not take a respect"),
-            ("bad = (q: Quotient<Flag,R>): Flag => match q { .intro(a) => .off,"
-             "respect (a,b,h) => .refl, respect (a,b,h) => .refl };", "duplicate respect"),
+            ("bad = (q: Quotient<Flag,R>) Flag :: match q { .intro(a) => .off,respect (a,b,h) => .refl, respect (a,b,h) => .refl };", "duplicate respect"),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -263,9 +287,9 @@ class CheckerTests(unittest.TestCase):
         fake = """
         Flag: Type = enum { on, off };
         True: Prop = enum { intro };
-        Eq = <A: Type, a: A> => enum (b: A): Prop { refl(x: A): Eq<A,a>(a) };
-        R = (_: Flag, _: Flag): Prop => True;
-        bad = (q: quotient(Flag,R)): Flag => match q {
+        Eq = <A: Type, a: A> enum (b: A): Prop { refl(x: A): Eq<A,a>(a) };
+        R = (_: Flag, _: Flag) Prop :: True;
+        bad = (q: quotient(Flag,R)) Flag :: match q {
           .intro(a) => .on,
           respect (a,b,h) => .refl,
         };

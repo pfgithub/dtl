@@ -15,22 +15,21 @@ SECOND = "file:///second.dt"
 SOURCE = """// 🐚 source positions
 𝔽: Prop = enum { intro };
 true: 𝔽 = .intro;
-Box = <P: Prop>: Prop => struct { proof: P };
+Box = <P: Prop> Prop :: struct { proof: P };
 boxed: Box<𝔽> = { proof: true };
-id = <P: Prop> => (p: P) => p;
-shadow = (x: 𝔽) => (x: 𝔽) => x;
+id = <P: Prop> (p: P) p;
+shadow = (x: 𝔽) (x: 𝔽) x;
 assume: 𝔽 = axiom;
 use = boxed.proof;
 Nat: Type = enum { zero, succ: Nat };
-Eq = <A: Type, a: A> => enum (b: A): Prop { refl: Eq<A,a>(a) };
+Eq = <A: Type, a: A> enum (b: A): Prop { refl: Eq<A,a>(a) };
 same: Eq<Nat,.zero>(.zero) = .refl;
-iter = (n: Nat): Nat => match n {
+iter = (n: Nat) Nat :: match n {
     .zero => .zero,
     .succ(k) with (ih) => .succ(ih),
 };
-Exists = <A: Type, P: A => Prop>: Prop => enum { intro: (a: A, P(a)) };
-consume = <A: Type,P: A => Prop,R: Prop> =>
-    (e: Exists<A,P>, f: (a: A, h: P(a)) => R): R => match e {
+Exists = <A: Type, P: (A) Prop> Prop :: enum { intro: (a: A, P(a)) };
+consume = <A: Type,P: (A) Prop,R: Prop> (e: Exists<A,P>, f: (a: A, h: P(a)) R) R :: match e {
         .intro(witness,proof) => f(witness,proof),
     };
 """
@@ -128,7 +127,7 @@ class EditorTests(unittest.TestCase):
         source = """False: Prop = enum {}
 proof: False = {
     first: False = sorry
-    -> sorry
+    sorry
 }
 use = proof
 """
@@ -179,13 +178,13 @@ use = proof
         capabilities = c.request("initialize", {"capabilities": {}})["capabilities"]
         self.assertTrue(capabilities["documentFormattingProvider"])
         params = {"textDocument": {"uri": URI}, "options": {"tabSize": 4, "insertSpaces": False}}
-        source = "exercise= {\n -> sorry\n} // 🐚"
+        source = 'exercise= {\n sorry\n} // 🐚'
         c.update(source)
         self.assertEqual(c.request("textDocument/formatting", params), [{
             "range": {"start": {"line": 0, "character": 0}, "end": position(source, len(source))},
-            "newText": "exercise = {\n\t-> sorry\n} // 🐚\n",
+            "newText": 'exercise = {\n\tsorry\n} // 🐚\n',
         }])
-        c.update("exercise = { ->", 2)
+        c.update("exercise = {", 2)
         self.assertEqual(c.request("textDocument/formatting", params), [])
 
     def test_interactive_document_lifecycle(self):
@@ -204,7 +203,7 @@ use = proof
         c.update(SOURCE)
         self.assertFalse(c.diagnostics())
         hover = c.at("hover", SOURCE, SOURCE.index("id ="))
-        self.assertIn("<P: Prop> => P => P", hover["contents"]["value"])
+        self.assertIn("<P: Prop> (P) P", hover["contents"]["value"])
         p_hover = c.at("hover", SOURCE, SOURCE.index("p: P"))
         self.assertIn("p: P", p_hover["contents"]["value"])
         axiom = c.at("hover", SOURCE, SOURCE.index("assume"))
@@ -214,8 +213,8 @@ use = proof
         proof_hover = c.at("hover", SOURCE, SOURCE.index("proof) => f"))
         self.assertIn("proof: P(witness)", proof_hover["contents"]["value"])
 
-        shadow_ref = SOURCE.index("=> x;") + 3
-        inner_bind = SOURCE.index("(x: 𝔽)", SOURCE.index("=> (x:")) + 1
+        shadow_ref = SOURCE.index(") x;") + 2
+        inner_bind = SOURCE.index("(x: 𝔽)", SOURCE.index("(x: 𝔽)") + 1) + 1
         definition = c.at("definition", SOURCE, shadow_ref)
         self.assertEqual(definition["range"]["start"], position(SOURCE, inner_bind))
         unicode_ref = SOURCE.index("true: 𝔽") + len("true: ")
@@ -257,7 +256,7 @@ use = proof
         fields = c.at("completion", incomplete_record, incomplete_record.rindex("{") + 1)
         self.assertEqual([item["label"] for item in fields], ["proof"])
 
-        witness = "fresh: Exists<Nat,a => Eq<Nat,.zero>(a)> = .intro(.succ(.zero), .refl);"
+        witness = "fresh: Exists<Nat,(a) Eq<Nat,.zero>(a)> = .intro(.succ(.zero), .refl);"
         c.update(SOURCE + witness, 7)
         self.assertTrue(any("constructor has type" in d["message"] for d in c.diagnostics(7)))
         c.update(SOURCE + witness.replace(".succ(.zero)", ".zero"), 8)

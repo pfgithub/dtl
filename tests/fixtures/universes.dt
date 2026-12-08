@@ -1,8 +1,8 @@
 universe u, v;
-id = <A: Sort<u>> => (x: A) => x;
-combine = <A: Sort<u>, B: Sort<v>> => (x: A, y: B) => (x,y);
-pi = <A: Sort<u>, B: Sort<v>>: Sort<imax(u,v)> => A => B;
-Either = <A: Sort<u>, B: Sort<v>>: Sort<max(1,max(u,v))> => enum {
+id = <A: Sort<u>> (x: A) x;
+combine = <A: Sort<u>, B: Sort<v>> (x: A, y: B) (x,y);
+pi = <A: Sort<u>, B: Sort<v>> Sort<imax(max(1,u),v)> :: (A) B;
+Either = <A: Sort<u>, B: Sort<v>> Sort<max(1,max(u,v))> :: enum {
     first: A,
     second: B,
 };

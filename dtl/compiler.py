@@ -17,8 +17,8 @@ def member(text):
     return encoded("m_", text)
 
 
-def unparen(node):
-    while node.kind == "paren":
+def ungroup(node):
+    while node.kind == "grouped":
         node = node.args[0]
     return node
 
@@ -28,14 +28,14 @@ def at(token, message):
 
 
 def name_of(node):
-    node = unparen(node)
+    node = ungroup(node)
     if node.kind != "name":
         raise at(node, "expected a binding name")
     return node.args[0]
 
 
 def is_sort(node):
-    return node is not None and unparen(node).kind == "sort"
+    return node is not None and ungroup(node).kind == "sort"
 
 
 @dataclass
@@ -116,7 +116,7 @@ class Compiler:
     def expr(self, node, scope, type_mode=False):
         if self.editor:
             self.result.scopes.append((node.start, node.end, tuple(scope.values())))
-        node = unparen(node)
+        node = ungroup(node)
         args = node.args
         match node.kind:
             case "name":
@@ -126,26 +126,27 @@ class Compiler:
                 return f"({name} {self.level(level)})" if level else name
             case "hole":
                 return f"dtSorry[{node.start}]"
-            case "arrow":
-                return self.arrow(node, scope, type_mode)
+            case "function":
+                return self.function_expr(node, scope, type_mode)
             case "tuple":
                 if type_mode:
                     return self.product(args[0], scope)
                 if not args[0]:
                     return "dtUnit"
-                if any(unparen(x).kind == "typed" for x in args[0]):
+                if any(ungroup(x).kind == "typed" for x in args[0]):
                     return self.product(args[0], scope)
                 value = f"dtTuple[{', '.join(self.checked(x, scope) for x in args[0])}]"
                 type_form = self.try_form(lambda: self.product(args[0], scope))
                 return f"dtChoice[{type_form}; {value}]" if type_form else value
             case "sum":
                 return f"dtSum[{self.expr(args[0], scope, True)}; {self.expr(args[1], scope, True)}]"
-            case "as":
-                return f"({self.checked(args[0], scope, is_sort(args[1]))} : {self.expr(args[1], scope, True)})"
+            case "ascription":
+                annotation, value = args
+                return f"({self.checked(value, scope, is_sort(annotation))} : {self.expr(annotation, scope, True)})"
             case "call":
                 fn, arg = args
-                if unparen(fn).kind == "ctor":
-                    tag = unparen(fn).args[0]
+                if ungroup(fn).kind == "ctor":
+                    tag = ungroup(fn).args[0]
                     return self.constructor_value(tag, arg, scope)
                 return f"dtCall[{self.expr(fn, scope)}; {self.checked(arg, scope)}]"
             case "implicit":
@@ -162,8 +163,8 @@ class Compiler:
                 return self.constructor_value(args[0], None, scope)
             case "proj":
                 target, token = args
-                if unparen(target).kind == "name":
-                    root = unparen(target).args[0]
+                if ungroup(target).kind == "name":
+                    root = ungroup(target).args[0]
                     combined = f"{root.text}.{token.text}"
                     if root.text not in scope and combined in self.globals:
                         return self.reference(Token(combined, root.start, token.end), scope)
@@ -193,92 +194,87 @@ class Compiler:
             return None
 
     def parts(self, pattern):
-        pattern = unparen(pattern)
+        pattern = ungroup(pattern)
         return pattern.args if pattern.kind == "typed" else (pattern, None)
 
-    def product(self, values, scope):
+    def product(self, values, scope, patterns=False):
         scope = scope.copy()
         binders = []
         for value in values:
             head, ty = self.parts(value)
-            if ty is None:
+            nested_pattern = patterns and ty is None and head.kind == "tuple"
+            if ty is None and not nested_pattern:
                 name = self.fresh()
                 type_expr = self.expr(head, scope, True)
             else:
-                type_expr = self.expr(ty, scope, True)
-                name = self.bind(name_of(head), scope)
+                type_expr = (self.product(head.args[0], scope, patterns=True) if nested_pattern
+                             else self.expr(ty, scope, True))
+                head = ungroup(head)
+                if head.kind == "name":
+                    name = self.bind(head.args[0], scope)
+                else:
+                    name = self.fresh()
+                    projections = dict(self.bind_pattern(head, name, scope))
+                    for symbol in scope.values():
+                        if symbol.backend in projections:
+                            symbol.backend = projections[symbol.backend]
             binders.append(f"({name} : {type_expr})")
         return f"dtProduct[{', '.join(binders)}]"
 
-    def tuple_pattern_type(self, pattern, inner_scope):
-        values = unparen(pattern).args[0]
-        if all(unparen(v).kind == "typed" for v in values):
-            return self.product(values, inner_scope)
-        return None
+    def annotated_pattern(self, pattern):
+        head, annotation = self.parts(pattern)
+        return annotation is not None or (
+            head.kind == "tuple" and all(self.annotated_pattern(item) for item in head.args[0])
+        )
 
-    def arrow(self, node, scope, type_mode):
-        input_node, result, body = node.args
-        pattern, ty = self.parts(input_node)
-        pattern = unparen(pattern)
-        original_scope = scope
-        scope = scope.copy()
-        if result is not None and type_mode:
-            raise at(result, "a dependent function type cannot have a lambda result annotation")
-        if not type_mode and ty is None and result is None and pattern.kind not in ("name", "group", "tuple", "record"):
-            return self.arrow(node, scope, True)
+    def function_expr(self, node, scope, type_mode):
+        if type_mode:
+            return self.function(node, scope, True)
+        value = self.try_form(lambda: self.function(node, scope, False))
+        if value is None:
+            return self.function(node, scope, True)
+        type_form = self.try_form(lambda: self.function(node, scope, True))
+        return f"dtChoice[{type_form}; {value}]" if type_form else value
+
+    def function(self, node, outer, type_mode):
+        pattern, body = node.args
+        scope = outer.copy()
+        items = pattern.args[0]
+        lets = []
         if pattern.kind == "group":
             binders = []
-            values = pattern.args[0]
-            for i, value in enumerate(values):
-                head, annotation = self.parts(value)
-                if type_mode and annotation is None:
-                    raise at(value, "implicit parameter type is required")
+            required = 0
+            for i, item in enumerate(items):
+                head, annotation = self.parts(item)
+                if annotation is None:
+                    if type_mode:
+                        raise at(item, "implicit parameter type is required")
+                    required = 1
                 annotation = self.expr(annotation, scope, True) if annotation else None
-                name = self.bind(name_of(head), scope, i == len(values) - 1)
+                name = self.bind(name_of(head), scope, i == len(items) - 1)
                 binders.append("{" + (f"{name} : {annotation}" if annotation else name) + "}")
-            term = self.wrap_arrow(binders, [], body, result, scope, type_mode, original_scope)
-            if type_mode:
-                return term
-            required = int(any(self.parts(value)[1] is None for value in values))
-            return f"dtLambda[{len(values)}; {required}; {term}]"
-        if type_mode and ty is None and pattern.kind != "tuple":
-            return f"({self.expr(pattern, scope, True)} → {self.expr(body, scope, True)})"
-        if ty is None and pattern.kind == "tuple":
-            annotation = (self.product(pattern.args[0], scope) if type_mode
-                          else self.tuple_pattern_type(pattern, scope))
+            group = len(items)
         else:
-            annotation = self.expr(ty, scope, True) if ty else None
-        if pattern.kind == "name":
-            name = self.bind(pattern.args[0], scope)
-            lets = []
-        else:
-            name = self.fresh()
+            annotation = None
+            if type_mode or self.annotated_pattern(pattern):
+                annotation = self.product(items, scope, patterns=not type_mode)
+            head = self.parts(items[0])[0] if len(items) == 1 else None
+            name = self.fresh(head.args[0].text) if head and head.kind == "name" else self.fresh()
             lets = self.bind_pattern(pattern, name, scope, components_in_type=type_mode)
-        binders = [f"({name} : {annotation})" if annotation else name]
-        term = self.wrap_arrow(binders, lets, body, result, scope, type_mode, original_scope)
-        if not type_mode and annotation is None:
-            term = f"dtLambda[0; 1; {term}]"
-        if not type_mode and result is None and ty is None and pattern.kind == "name":
-            token = pattern.args[0]
-            # A bare identifier in a universe context is a domain, if it resolves.
-            # Keep the lambda alternative for ordinary value contexts.
-            if token.text in self.globals or token.text in original_scope:
-                type_form = self.try_form(lambda: self.arrow(node, original_scope, True))
-                if type_form:
-                    return f"dtChoice[{type_form}; {term}]"
-        return term
-
-    def wrap_arrow(self, binders, lets, body, result, scope, type_mode, outer):
+            binders = [f"({name} : {annotation})" if annotation is not None else name]
+            required = int(annotation is None)
+            group = 0
         if type_mode:
             expr = self.expr(body, scope, True)
             op, sep = "∀", ","
         else:
-            expr = self.checked(body, scope, is_sort(result))
-            if result is not None:
-                expr = f"({expr} : {self.expr(result, scope, True)})"
+            expr = self.checked(body, scope)
             op, sep = "fun", "=>"
         expr = self.bind_info(expr, scope, outer)
-        return f"({op} {' '.join(binders)} {sep} {self.lets(lets, expr)})"
+        term = f"({op} {' '.join(binders)} {sep} {self.lets(lets, expr)})"
+        if not type_mode:
+            return f"dtLambda[{group}; {required}; {term}]"
+        return term
 
     def bind_info(self, expr, scope, outer):
         if not self.editor:
@@ -296,7 +292,7 @@ class Compiler:
 
     def bind_pattern(self, node, value, scope, components_in_type=False):
         pattern, ty = self.parts(node)
-        pattern = unparen(pattern)
+        pattern = ungroup(pattern)
         if components_in_type and ty is None and pattern.kind != "tuple":
             return []
         if ty is not None and not components_in_type:
@@ -332,7 +328,7 @@ class Compiler:
             checked = self.checked(value, scope, is_sort(ty))
             if ty:
                 checked = f"({checked} : {self.expr(ty, scope, True)})"
-            if unparen(pat).kind == "name":
+            if ungroup(pat).kind == "name":
                 lets.extend(self.bind_pattern(pat, checked, scope))
             else:
                 temp = self.fresh()
@@ -357,11 +353,11 @@ class Compiler:
 
     @staticmethod
     def payload(arg):
-        arg = unparen(arg)
+        arg = ungroup(arg)
         return arg.args[0] if arg.kind == "tuple" else (arg,)
 
     def pattern(self, node, scope):
-        node = unparen(node)
+        node = ungroup(node)
         args = node.args
         if node.kind == "name":
             token = args[0]
@@ -369,8 +365,8 @@ class Compiler:
         if node.kind == "ctor":
             token = args[0]
             return f"dtCtorPattern[{member(token.text)}; {token.start}; {token.end};]"
-        if node.kind == "call" and unparen(args[0]).kind == "ctor":
-            token = unparen(args[0]).args[0]
+        if node.kind == "call" and ungroup(args[0]).kind == "ctor":
+            token = ungroup(args[0]).args[0]
             parts = ", ".join(self.pattern(x, scope) for x in self.payload(args[1]))
             return f"dtCtorPattern[{member(token.text)}; {token.start}; {token.end}; {parts}]"
         if node.kind == "record":
@@ -418,13 +414,14 @@ class Compiler:
     def family_shape(self, decl):
         _, sort, value = decl.args
         groups = []
-        value = unparen(value)
-        while value.kind == "arrow":
-            pattern, annotation, body = value.args
-            groups.append(unparen(pattern))
-            if annotation is not None:
-                sort = annotation
-            value = unparen(body)
+        value = ungroup(value)
+        while value.kind == "function":
+            pattern, body = value.args
+            groups.append(pattern)
+            value = ungroup(body)
+        if value.kind == "ascription":
+            sort, value = value.args
+            value = ungroup(value)
         if value.kind not in ("struct", "enum"):
             return None
         indices, index_sort, fields = value.args
@@ -436,7 +433,7 @@ class Compiler:
     def parameters(self, groups, scope):
         out = []
         for group in groups:
-            group = unparen(group)
+            group = ungroup(group)
             if group.kind == "tuple":
                 parts = group.args[0]
                 ty = self.product(parts, scope)
@@ -470,9 +467,7 @@ class Compiler:
         scope = {}
         params = self.parameters(groups, scope)
         index_scope = scope.copy()
-        index_groups = indices if len(indices) <= 1 else (
-            Node("tuple", indices[0].start, indices[-1].end, (indices,)),
-        )
+        index_groups = (Node("tuple", indices[0].start, indices[-1].end, (indices,)),) if indices else ()
         indexes = self.parameters(index_groups, index_scope)
         header = " ".join(bind for _, bind in params)
         sort_expr = self.expr(sort, {}, True)

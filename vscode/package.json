@@ -20,7 +20,7 @@
       "language": "dtl",
       "scopeName": "source.dtl",
       "path": "./syntaxes/dtl.tmLanguage.json",
-      "unbalancedBracketScopes": ["keyword.operator.function.dtl"]
+      "unbalancedBracketScopes": ["keyword.operator.match.dtl"]
     }],
     "configuration": {
       "title": "DTL",

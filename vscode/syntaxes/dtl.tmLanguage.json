@@ -7,30 +7,30 @@
       "patterns": [
         { "name": "comment.line.double-slash.dtl", "match": "//.*$" },
         {
-          "match": "^(\\s*)([\\p{L}_][\\w]*(?:\\.[\\p{L}_][\\w]*)?)(?=\\s*(?::|=(?!=|>)))",
+          "match": "^(\\s*)([\\p{L}_][\\w]*(?:\\.[\\p{L}_][\\w]*)?)(?=\\s*(?::(?!:)|=(?!=|>)))",
           "captures": { "2": { "name": "entity.name.function.dtl" } }
         },
         { "include": "#universe" },
         {
           "name": "meta.implicit.dtl",
           "begin": "(<)",
-          "end": "(?<![=-])(>)|(?=;)",
+          "end": "(?<!=)(>)|(?=;)",
           "beginCaptures": { "1": { "name": "punctuation.definition.parameters.begin.dtl" } },
           "endCaptures": { "1": { "name": "punctuation.definition.parameters.end.dtl" } },
           "patterns": [{ "include": "#source" }]
         },
         {
           "name": "keyword.control.dtl",
-          "match": "\\b(?:enum|struct|mutual|match|motive|with|and|respect|universe|as)\\b"
+          "match": "\\b(?:enum|struct|mutual|match|motive|with|and|respect|universe)\\b"
         },
         { "name": "storage.type.dtl", "match": "\\b(?:Prop|Type|Sort|quotient)\\b" },
         { "name": "keyword.other.axiom.dtl", "match": "\\baxiom\\b" },
         { "name": "invalid.illegal.unfinished-proof.dtl", "match": "\\bsorry\\b" },
-        { "name": "keyword.operator.function.dtl", "match": "=>" },
-        { "name": "keyword.control.return.dtl", "match": "->" },
+        { "name": "keyword.operator.match.dtl", "match": "=>" },
+        { "name": "keyword.operator.ascription.dtl", "match": "::" },
         { "name": "keyword.operator.union.dtl", "match": "\\|" },
         {
-          "match": "(?<![\\w)])(\\.)([\\p{L}_][\\w]*)",
+          "match": "(?<![\\w)}])(\\.)([\\p{L}_][\\w]*)",
           "captures": {
             "1": { "name": "punctuation.accessor.dtl" },
             "2": { "name": "entity.name.tag.constructor.dtl" }
@@ -43,7 +43,7 @@
             "2": { "name": "variable.other.property.dtl" }
           }
         },
-        { "name": "variable.parameter.dtl", "match": "[\\p{L}_][\\w]*(?=\\s*:)" },
+        { "name": "variable.parameter.dtl", "match": "[\\p{L}_][\\w]*(?=\\s*:(?!:))" },
         { "name": "constant.language.wildcard.dtl", "match": "\\b_\\b" },
         { "name": "variable.other.dtl", "match": "[\\p{L}_][\\w]*" },
         { "name": "invalid.illegal.number.dtl", "match": "\\b[0-9]+\\b" },
@@ -54,7 +54,7 @@
     "universe": {
       "name": "meta.universe.dtl",
       "begin": "(?:(\\b(?:Sort|Type)\\b)\\s*|(@)\\s*)(<)",
-      "end": "(?<![=-])(>)|(?=;)",
+      "end": "(?<!=)(>)|(?=;)",
       "beginCaptures": {
         "1": { "name": "storage.type.dtl" },
         "2": { "name": "keyword.operator.universe.dtl" },

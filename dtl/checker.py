@@ -56,7 +56,6 @@ def source_names(message):
     )
     for pattern in substitutions:
         message = re.sub(pattern, decode_hex, message)
-    message = message.replace("→", "=>")
     return message
 
 

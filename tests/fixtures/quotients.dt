@@ -1,32 +1,29 @@
 universe u;
-Eq = <A: Sort<u>, a: A> => enum (b: A): Prop { refl: Eq<A,a>(a) };
+Eq = <A: Sort<u>, a: A> enum (b: A): Prop { refl: Eq<A,a>(a) };
 Flag: Type = enum { off, on };
 True: Prop = enum { intro };
-Quotient = <A: Type, R: (A,A) => Prop>: Type => quotient(A,R);
-class_of = <A: Type, R: (A,A) => Prop> =>
-    (a: A): quotient(A,R) => .intro(a);
-quotient_induction = <A: Type, R: (A,A) => Prop,
-    P: quotient(A,R) => Prop> => (
+Quotient = <A: Type, R: (A,A) Prop> Type :: quotient(A,R);
+class_of = <A: Type, R: (A,A) Prop> (a: A) quotient(A,R) :: .intro(a);
+quotient_induction = <A: Type, R: (A,A) Prop,
+    P: (quotient(A,R)) Prop> (
     q: quotient(A,R),
-    prove: (a: A) => P(.intro(a)),
-): P(q) => match q {
+    prove: (a: A) P(.intro(a)),
+) P(q) :: match q {
     .intro(a) => prove(a),
 };
-lift = <A: Type, B: Type, R: (A,A) => Prop> => (
+lift = <A: Type, B: Type, R: (A,A) Prop> (
     q: quotient(A,R),
-    f: A => B,
-    well_defined: (a: A, b: A, h: R(a,b)) => Eq<B,f(a)>(f(b)),
-): B => match q {
+    f: (A) B,
+    well_defined: (a: A, b: A, h: R(a,b)) Eq<B,f(a)>(f(b)),
+) B :: match q {
     .intro(a) => f(a),
     respect (a,b,h) => well_defined(a,b,h),
 };
-R = (_: Flag, _: Flag): Prop => True;
-constant = (q: Quotient<Flag,R>): Flag => match q {
+R = (_: Flag, _: Flag) Prop :: True;
+constant = (q: Quotient<Flag,R>) Flag :: match q {
     .intro(_) => .off,
     respect (a,b,h) => .refl,
 };
 computes: Eq<Flag,constant(.intro(.on))>(.off) = .refl;
-quotient_sound: <A: Type, R: (A,A) => Prop, a: A, b: A> =>
-    R(a,b) => Eq<quotient(A,R), class_of<A,R>(a)>(class_of<A,R>(b)) = axiom;
-related = (h: True): Eq<Quotient<Flag,R>,class_of<Flag,R>(.off)>(.intro(.on)) =>
-    quotient_sound<Flag,R,.off,.on>(h);
+quotient_sound: <A: Type, R: (A,A) Prop, a: A, b: A> (R(a,b)) Eq<quotient(A,R), class_of<A,R>(a)>(class_of<A,R>(b)) = axiom;
+related = (h: True) Eq<Quotient<Flag,R>,class_of<Flag,R>(.off)>(.intro(.on)) :: quotient_sound<Flag,R,.off,.on>(h);

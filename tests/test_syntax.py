@@ -25,39 +25,52 @@ class SyntaxTests(unittest.TestCase):
         return declarations
 
     def test_line_breaks_and_braces(self):
-        source = """a = (x
- )
+        source = """a = {x}
 b = (x,
  )
 c = (x // separator
  y)
 d = { x: T = x
-      (a, b) = c; -> a }
+      (a, b) = c; a }
 e = { x: T
       y: T }
 f =
-  x =>
-    x
+  (x) x
 """
-        one, singleton, pair, block, record, arrow = [node.args[2] for node in self.parse(source)]
-        self.assertEqual(one.kind, "paren")
+        one, singleton, pair, block, record, function = [node.args[2] for node in self.parse(source)]
+        self.assertEqual(one.kind, "grouped")
         self.assertEqual(singleton.kind, "tuple")
         self.assertEqual(len(singleton.args[0]), 1)
         self.assertEqual(len(pair.args[0]), 2)
         self.assertEqual([head.kind for head, _, _ in block.args[0]], ["name", "tuple"])
         self.assertEqual(block.args[1].kind, "name")
         self.assertEqual(record.kind, "record")
-        self.assertEqual(arrow.kind, "arrow")
+        self.assertEqual(function.kind, "function")
 
-    def test_explicit_block_result_and_recovery(self):
-        for body in ("{ x = value; x }", "{ x = value }", "{ let x = value; -> x }",
-                     "{ -> value; x = value }"):
+    def test_block_result_and_recovery(self):
+        for body in ("{ x = value }", "{ let x = value; x }", "{ value; x = value }"):
             with self.subTest(body=body):
                 declarations, errors = Parser(f"bad = {body}\ngood = value").file()
                 self.assertEqual([item.args[0].text for item in declarations], ["good"])
                 self.assertEqual(len(errors), 1)
                 with self.assertRaises(SourceError):
                     format_source(f"bad = {body}")
+
+    def test_tuple_prefix_and_grouped_calls(self):
+        code = ("one = (x)\n"
+                "lambda = (f)(x)\n"
+                "call = {f}(x)\n"
+                "tuple_match = match (x) { (f) => f }\n"
+                "polymorphic = <A: Type>(x: A) A :: x\n")
+        declarations = self.parse(code)
+        self.assertEqual([node.args[2].kind for node in declarations],
+                         ["tuple", "function", "call", "match", "function"])
+        formatted = format_source(code)
+        self.assertIn("lambda = (f) (x)", formatted)
+        self.assertIn("call = { f }(x)", formatted)
+        self.assertEqual(without_spans(declarations), without_spans(self.parse(formatted)))
+        for expr in ("(x: T) => x", "{ -> x }", "x as T"):
+            self.assertTrue(Parser(f"bad = {expr}").file()[1])
 
     def test_indentation_only_informs_delimiter_diagnostics(self):
         aligned = "value = call(\n  argument\n)\n"

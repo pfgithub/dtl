@@ -104,7 +104,7 @@ private def tupleCtor (type : Expr) : TermElabM (Name × Array Expr) := do
     | _ => throwError "expected a tuple type, got {type}"
   return (ctor, type.getAppArgs)
 
-private def specialized (ctor : Name) (params : Array Expr) (result : Expr) : TermElabM Expr := do
+private def specialized (ctor : Name) (params : Array Expr) (result : Expr) : MetaM Expr := do
   let .const _ levels := (← whnf result).getAppFn
     | throwError "expected a nominal type, got {result}"
   return mkAppN (mkConst ctor levels) params
@@ -362,6 +362,36 @@ private partial def showLevel : Level → String
 
 private def showName (n : Name) : String := toString n.eraseMacroScopes
 
+private partial def foldPair (xs : Array Expr) (idx : Nat) : MetaM Expr := do
+  let domain ← inferType xs[idx]!
+  if idx + 1 == xs.size then return domain
+  let tail ← foldPair xs (idx + 1)
+  let family ← mkLambdaFVars #[xs[idx]!] tail
+  if (← isProp domain) && (← isProp tail) then
+    mkAppM ``ProofPair #[domain, family]
+  else
+    mkAppOptM ``PSigma #[some domain, some family]
+
+private partial def foldValues (xs : Array Expr) (idx : Nat) : TermElabM Expr := do
+  if idx + 1 == xs.size then return xs[idx]!
+  let ty ← foldPair xs idx
+  let (ctor, args) ← tupleCtor ty
+  let mk ← specialized ctor args ty
+  let tail ← foldValues xs (idx + 1)
+  return mkAppN mk #[xs[idx]!, tail]
+
+private def pack (xs : Array Expr) : TermElabM (Expr × Expr) := do
+  let pair ← foldPair xs 0
+  let box ← markTuple xs.size pair
+  let (ctor, arity, payload) ← tupleMark box
+  let wrapper ← specialized ctor #[arity, payload] box
+  return (box, mkApp wrapper (← foldValues xs 0))
+
+private def applyMotive (term : Term) (args : Array Expr) (sort : Expr) : TermElabM Expr := do
+  let (box, value) ← pack args
+  let fnType ← withLocalDeclD `input box fun input => mkForallFVars #[input] sort
+  return mkApp (← typed term fnType) value
+
 private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : MetaM String := do
   if depth == 0 then return "…"
   let fuel := depth - 1
@@ -380,22 +410,21 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
       return showName n
     return "…"
   | .forallE n domain body bi =>
-    let left ← render domain 2 fuel
-    let text ← withLocalDecl n bi domain fun x => do
-      if bi.isImplicit || bi.isStrictImplicit then
-        group x n left (body.instantiate1 x) fuel
-      else
-        let rest ← render (body.instantiate1 x) 0 fuel
-        if body.hasLooseBVar 0 then
-          return "(" ++ showName n ++ ": " ++ left ++ ") => " ++ rest
-        return left ++ " => " ++ rest
-    return if prec == 0 then text else "(" ++ text ++ ")"
-  | .lam n domain body bi =>
-    let text ← withLocalDecl n bi domain fun x => do
-      let ty ← render domain 0 fuel
-      let rhs ← render (body.instantiate1 x) 0 fuel
-      return "(" ++ showName n ++ ": " ++ ty ++ ") => " ++ rhs
-    return if prec == 0 then text else "(" ++ text ++ ")"
+    let text ← if bi.isImplicit || bi.isStrictImplicit then
+      withLocalDecl n bi domain fun x => do
+        group x n (← render domain 0 fuel) (body.instantiate1 x) fuel
+    else if body.hasLooseBVar 0 then
+      explicit n domain body fuel
+    else do
+      let input ← render domain 0 fuel
+      let head := domain.getAppFn
+      let tuple := head.isConstOf ``ProofTuple || head.isConstOf ``DataTuple || head.isConstOf ``PUnit
+      let input := if tuple then input else "(" ++ input ++ ")"
+      return input ++ " " ++ (← render body 0 fuel)
+    return if prec == 0 then text else "{" ++ text ++ "}"
+  | .lam n domain body _ =>
+    let text ← explicit n domain body fuel
+    return if prec == 0 then text else "{" ++ text ++ "}"
   | .letE _ _ v body _ => render (body.instantiate1 v) prec fuel
   | .mdata _ e => render e prec fuel
   | .app .. =>
@@ -412,11 +441,11 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
       let left ← render args[0]! 1 fuel
       let right ← render args[1]! 2 fuel
       let text := left ++ " | " ++ right
-      return if prec <= 1 then text else "(" ++ text ++ ")"
+      return if prec <= 1 then text else "{" ++ text ++ "}"
     if head.isConstOf ``ProofTuple || head.isConstOf ``DataTuple then
       let count := (← getNatValue? args[0]!).getD 1
       let parts ← renderTuple args[1]! count fuel
-      return "(" ++ String.intercalate ", " parts ++ (if count == 1 then ",)" else ")")
+      return "(" ++ String.intercalate ", " parts ++ ")"
     if head.isConstOf ``Quot then
       let carrier ← render args[0]! 0 fuel
       let relation ← render args[1]! 0 fuel
@@ -426,7 +455,7 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
     if head.isConstOf ``ProofTuple.mk || head.isConstOf ``DataTuple.mk then
       let count := (← getNatValue? args[0]!).getD 1
       let parts ← renderValues args[2]! count fuel
-      return "(" ++ String.intercalate ", " parts ++ (if count == 1 then ",)" else ")")
+      return "(" ++ String.intercalate ", " parts ++ ")"
     if let some name := head.constName? then
       if userName name then
         if let some (.ctorInfo ci) := (← getEnv).find? name then
@@ -446,11 +475,44 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
     return "…"
   | _ => return "…"
 where
+  explicit (name : Name) (domain body : Expr) (fuel : Nat) : MetaM String := do
+    let head := domain.getAppFn
+    if head.isConstOf ``PUnit then
+      return "() " ++ (← render (body.instantiate1 (mkConst ``PUnit.unit [.succ .zero])) 0 fuel)
+    if head.isConstOf ``ProofTuple || head.isConstOf ``DataTuple then
+      let (ctor, arity, payload) ← tupleMark domain
+      let count := (← getNatValue? arity).getD 1
+      let constructor ← specialized ctor #[arity, payload] domain
+      return ← explicitInputs name payload count #[] constructor body fuel
+    withLocalDeclD name domain fun x => do
+      let rhs ← render (body.instantiate1 x) 0 fuel
+      return "(" ++ showName name ++ ": " ++ (← render domain 0 fuel) ++ ") " ++ rhs
+
+  explicitInputs (name : Name) (payload : Expr) (count : Nat) (parts : Array String)
+      (wrap body : Expr) (fuel : Nat) : MetaM String := do
+    if count <= 1 then
+      return ← withLocalDeclD name payload fun x => do
+        let input := showName name ++ ": " ++ (← render payload 0 fuel)
+        let rhs ← render (body.instantiate1 (mkApp wrap x).headBeta) 0 fuel
+        return "(" ++ String.intercalate ", " (parts.push input).toList ++ ") " ++ rhs
+    let payload ← whnf payload
+    let #[first, tail] := payload.getAppArgs | return "…"
+    let ctor := if payload.getAppFn.isConstOf ``ProofPair then ``ProofPair.mk else ``PSigma.mk
+    let name := if tail.isLambda && tail.bindingName! != `component then tail.bindingName!
+                else Name.mkSimple s!"arg{parts.size + 1}"
+    withLocalDeclD name first fun x => do
+      let input := showName name ++ ": " ++ (← render first 0 fuel)
+      let constructor ← specialized ctor #[first, tail] payload
+      let next ← withLocalDeclD `tail (mkApp tail x).headBeta fun t =>
+        mkLambdaFVars #[t] (mkApp wrap (mkAppN constructor #[x, t]))
+      explicitInputs (Name.mkSimple s!"arg{parts.size + 2}") (mkApp tail x).headBeta
+        (count - 1) (parts.push input) next body fuel
+
   group (x : Expr) (name : Name) (domain : String) (body : Expr) (fuel : Nat) : MetaM String := do
     let _ := x
     let piece := showName name ++ ": " ++ domain
     let pieces ← moreGroup #[piece] name body fuel
-    return "<" ++ String.intercalate ", " pieces.1.toList ++ "> => " ++ pieces.2
+    return "<" ++ String.intercalate ", " pieces.1.toList ++ "> " ++ pieces.2
 
   moreGroup (pieces : Array String) (name : Name) (body : Expr)
       (fuel : Nat) : MetaM (Array String × String) := do
@@ -481,7 +543,11 @@ where
           if !group.isEmpty then
             out := out ++ "<" ++ String.intercalate ", " group.toList ++ ">"
             group := #[]
-          out := out ++ "(" ++ shown ++ ")"
+          let head := arg.getAppFn
+          if head.isConstOf ``ProofTuple.mk || head.isConstOf ``DataTuple.mk || head.isConstOf ``PUnit.unit then
+            out := out ++ shown
+          else
+            out := out ++ "(" ++ shown ++ ")"
       else
         out := out ++ "(" ++ shown ++ ")"
       expr := mkApp expr arg
@@ -665,32 +731,7 @@ syntax (name := emptySyntax) "dtEmpty[" num ";" num "]" : term
         let ty ← inferType x
         if ← isDefEq ty t then return x
         throwError "record literal is missing fields"
-  throwError "empty braces require a record type. Use an explicit block result such as '-> ()' for unit."
-
-private partial def foldPair (xs : Array Expr) (idx : Nat) : MetaM Expr := do
-  let domain ← inferType xs[idx]!
-  if idx + 1 == xs.size then return domain
-  let tail ← foldPair xs (idx + 1)
-  let family ← mkLambdaFVars #[xs[idx]!] tail
-  if (← isProp domain) && (← isProp tail) then
-    mkAppM ``ProofPair #[domain, family]
-  else
-    mkAppOptM ``PSigma #[some domain, some family]
-
-private partial def foldValues (xs : Array Expr) (idx : Nat) : TermElabM Expr := do
-  if idx + 1 == xs.size then return xs[idx]!
-  let ty ← foldPair xs idx
-  let (ctor, args) ← tupleCtor ty
-  let mk ← specialized ctor args ty
-  let tail ← foldValues xs (idx + 1)
-  return mkAppN mk #[xs[idx]!, tail]
-
-private def pack (xs : Array Expr) : TermElabM (Expr × Expr) := do
-  let pair ← foldPair xs 0
-  let box ← markTuple xs.size pair
-  let (ctor, arity, payload) ← tupleMark box
-  let wrapper ← specialized ctor #[arity, payload] box
-  return (box, mkApp wrapper (← foldValues xs 0))
+  throwError "empty braces require a record type. Use '{ () }' for a block returning unit."
 
 syntax (name := ctorSyntax) "dtCtor[" ident ";" num ";" num ";" term,* "]" : term
 
@@ -876,20 +917,21 @@ private def elaborateMotive (motiveType : Expr) (mot : Option Term)
   forallTelescopeReducing motiveType fun args sort => do
     let body ← match mot with
       | some m =>
-        if args.size == 1 then
-          let fn ← typed m motiveType
-          pure (mkApp fn args[0]!)
-        else
-          let (box, value) ← pack args
-          let fnTy ← withLocalDeclD `input box fun input => mkForallFVars #[input] sort
-          let fn ← typed m fnTy
-          pure (mkApp fn value)
+        applyMotive m args sort
       | none =>
         let t ← expected result
+        let mut components := #[]
+        for i in [:actuals.size - 1] do
+          if let some (_, arity, _) ← attempt (tupleMark (← inferType actuals[i]!)) then
+            let count := (← getNatValue? arity).getD 0
+            for j in [:count] do
+              let old ← whnf (← tupleComponent actuals[i]! j count)
+              let fresh ← tupleComponent args[i]! j count
+              components := components.push (old, fresh)
         let replaced := t.replace fun x =>
           match actuals.idxOf? x with
           | some i => args[i]?
-          | none => none
+          | none => (components.find? (·.1 == x)).map (·.2)
         unless ← isDefEq (← inferType replaced) sort do
           throwError "the recursor does not permit elimination into {t}"
         pure replaced
@@ -1020,37 +1062,45 @@ private def sourceEquality (carrier left right : Expr) : TermElabM (Expr × Name
     throwError "Eq must have a carrier, a fixed value, and one index with a nullary constructor"
   -- Validate the generic signature before specializing it. A constant or
   -- proof-irrelevant carrier must not make an unrelated family appear valid.
-  forallTelescope family.type fun xs sort => do
+  let boxedFixed ← forallTelescope family.type fun xs sort => do
     unless xs.size == 3 && sort == .sort .zero do throwError "Eq must return Prop"
     let ty ← whnf (← inferType xs[0]!)
-    unless ty.isSort && (← isDefEq (← inferType xs[1]!) xs[0]!) &&
-        (← isDefEq (← inferType xs[2]!) xs[0]!) do
+    let fixedType ← inferType xs[1]!
+    let (singletonType, _) ← withLocalDeclD `value xs[0]! fun x => pack #[x]
+    let boxed ← isDefEq fixedType singletonType
+    unless ty.isSort && (boxed || (← isDefEq fixedType xs[0]!)) &&
+        (← isDefEq (← inferType xs[2]!) singletonType) do
       throwError "Eq must be homogeneous identity"
+    return boxed
   forallTelescope r.type fun xs target => do
     let es := target.getAppArgs
     unless xs.size == 2 && target.getAppFn.isConstOf name && es.size == 3 &&
-        es[0]! == xs[0]! && es[1]! == xs[1]! && es[2]! == xs[1]! do
+        es[0]! == xs[0]! && es[1]! == xs[1]! do
+      throwError "Eq's constructor must identify the fixed value with itself"
+    let fixed ← if boxedFixed then tupleComponent xs[1]! 0 1 else pure xs[1]!
+    unless ← isDefEq es[2]! (← pack #[fixed]).2 do
       throwError "Eq's constructor must identify the fixed value with itself"
   let f ← mkConstWithFreshMVarLevels name
   let .forallE _ s _ _ ← whnf (← inferType f) | throwError "invalid Eq signature"
   unless ← isDefEq (← inferType carrier) s do
     throwError "the source Eq cannot express equality at {carrier}"
-  return (mkAppN f #[carrier, left, right], refl)
+  let fixed ← if boxedFixed then (·.2) <$> pack #[left] else pure left
+  return (mkAppN f #[carrier, fixed, (← pack #[right]).2], refl)
 
 private def nativeEquality (carrier left right sourceProof : Expr) : TermElabM Expr := do
   let eqType ← whnf (← inferType sourceProof)
   let sourceRec ← mkConstWithFreshMVarLevels (eqType.getAppFn.constName! ++ `rec)
-  let recFn ← applyAll sourceRec #[carrier, left]
+  let recFn ← applyAll sourceRec (eqType.getAppArgs.extract 0 2)
   let .forallE _ motiveType _ _ ← whnf (← inferType recFn)
     | throwError "invalid source Eq recursor"
   let equality ← mkAppOptM ``Eq #[some carrier, some left, some right]
   let motion ← forallTelescope motiveType fun args result => do
     unless args.size == 2 && (← isDefEq result (.sort .zero)) do
       throwError "unexpected motive for source Eq"
-    let body ← mkAppOptM ``Eq #[some carrier, some left, some args[0]!]
+    let body ← mkAppOptM ``Eq #[some carrier, some left, some (← tupleComponent args[0]! 0 1)]
     mkLambdaFVars args body
   let refl ← mkAppOptM ``Eq.refl #[some carrier, some left]
-  let proof ← applyAll recFn #[motion, refl, right, sourceProof]
+  let proof ← applyAll recFn #[motion, refl, (← pack #[right]).2, sourceProof]
   unless ← isDefEq (← inferType proof) equality do throwError "could not check the equality bridge"
   return proof
 
@@ -1079,9 +1129,7 @@ private def quotientMatch (value qType : Expr) (mot : Option Term)
     let res ← match mot with
       | some m =>
         let level ← mkFreshLevelMVar
-        let ty ← mkForallFVars #[q] (.sort level)
-        let motion ← typed m ty
-        pure (mkApp motion q)
+        applyMotive m #[q] (.sort level)
       | none =>
         match result with
         | some t => pure (t.replace fun x => if x == value then some q else none)
@@ -1157,7 +1205,12 @@ elab_rules : term
   let subjects := #[← `(matchDiscr| $subject:term)]
   let elaborate (alts : Array (TSyntax ``Parser.Term.matchAlt)) := do
     let term ← if let some m := mot then
-      `(match (motive := $m) $[$subjects],* with $alts:matchAlt*)
+      let level ← mkFreshLevelMVar
+      let motiveTerm ← withLocalDeclD `subject ty fun x => do
+        let result ← applyMotive m #[x] (.sort level)
+        mkForallFVars #[x] result
+      let motiveTerm ← Term.exprToSyntax motiveTerm
+      `(match (motive := $motiveTerm) $[$subjects],* with $alts:matchAlt*)
     else
       `(match $[$subjects],* with $alts:matchAlt*)
     elabTermEnsuringType term type
@@ -1173,6 +1226,13 @@ elab_rules : term
           let narrowed := branches.pop.push alt
           if let some result ← tryArms narrowed then
             return result
+  if indexed && type.isSome then
+    -- Lean's pattern elaborator may not refine a projection from a boxed index.
+    let tryMatch := commitIfNoErrors? (withoutErrToSorry (withSynthesize (elaborate branches)))
+    if let some result ← tryMatch then return result
+    let tryRecursor := recursorMatch value ty none cases #[] type
+    if let some result ← commitIfNoErrors? (withoutErrToSorry (withSynthesize tryRecursor)) then
+      return result
   elaborate branches
 
 syntax "dtQuotient[" term ";" term "]" : term
