@@ -109,6 +109,41 @@ Named type entries bind their values in later entries, not record fields. `(a: A
 
 Nonempty all-proof tuples inhabit `Prop`. Mixed data/proof tuples inhabit the appropriate computational universe. This classification must be checked by the kernel (a mixed dependent tuple cannot be treated as a proof just to fit an annotation). Backend encodings may use generated inductives/products/dependent pairs, but must preserve arity, dependency, universe, and permitted elimination. Unit is computational; a user-defined `True` is separate.
 
+### Proposal: one syntax for positional and named products
+
+Use `(…)` for every product type, value and pattern. An entry can be positional (`entry`) or named (`label = entry`), and a product can mix both. Functions still receive one tuple, so their inputs and calls use the same entry syntax. For example, given `Flag: Type = enum { off, on }`:
+
+```dtl
+Pair: Type = (item = Flag, Flag)
+pair: Pair = (item = .on, .off)
+item = pair.item
+
+get: (item = Flag, Flag) Flag = (item = x, _) x
+result = get(item = .on, .off)
+```
+
+Keep `:` for a positional binder or pattern annotation. `(x: A, P(x))` still binds `x` for dependency, and a caller supplies `x`'s value positionally. `(item = A, proof = P(item))` makes `item` both a dependent binder and a field label. In a pattern, `(item = x: A, proof = h)` binds `x` and `h`; `item` and `proof` select fields. The same pattern works in a match, a local binding or a lambda input. Use `_` to ignore a slot.
+
+Product types have a declared order. Their slot labels participate in type identity, and positional binder names are alpha-renamable. When checking a literal or pattern against a known product, match named entries by label and match positional entries to unnamed slots in order. Require each slot exactly once and report duplicate, unknown or missing labels. Check dependent entries in type order even when their labels appear out of order in source. Without an expected type, a literal that can synthesize its entries establishes its shape in source order. Use `.label` for projection subject to the usual elimination rules.
+
+Keep `struct` for nominal single-constructor types, using the same tuple type body and construction syntax. The explicit sort still controls the nominal declaration. For example:
+
+```dtl
+Equiv = (P: Prop, Q: Prop) Prop :: struct (
+  forward = (P) Q,
+  backward = (Q) P,
+)
+
+equiv_refl = (P: Prop) Equiv(P, P) :: (
+  forward = (p) p,
+  backward = (p) p,
+)
+```
+
+This preserves nominal identity, recursive structure declarations and the ability to declare a proposition with data fields, with elimination checked by the kernel. `()` is the empty product and constructs a zero-field struct when that struct is expected. A structural singleton keeps the existing `(x)` spelling, with `(label = x)` for a named singleton. Braces serve grouping, blocks and the existing enum and match forms. `::` supplies a type when contextual constructors need one.
+
+Implementation starts with one tuple entry grammar shared by types, values, patterns, calls and `struct` bodies. The checker must preserve labels through structural type comparison, dependent projections, enum payloads and editor output. Use the nominal constructor and projections when a struct is expected. Migrate `{ field: value }` and `{ field: pattern }` to `(field = value)` and `(field = pattern)`, `struct { field: A }` to `struct (field = A)`, and the empty record literal to `()`. The end state removes the brace record forms. Verify the exercise files, mixed-entry dependent products, named calls, reordered fields and kernel elimination restrictions before removing the old forms.
+
 ## 6. Structures, enums, recursive and indexed families
 
 ```dtl
