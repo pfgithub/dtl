@@ -125,6 +125,8 @@ class Checker:
             if data["expected"]:
                 data["expected"] = source_names(data["expected"])
             data["members"] = [(source_names(name), kind) for name, kind in data["members"]]
+            if data["slots"] is not None:
+                data["slots"] = [source_names(name) if name else None for name in data["slots"]]
             report.sites.append(data)
 
         errors = []

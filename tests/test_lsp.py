@@ -15,12 +15,14 @@ SECOND = "file:///second.dt"
 SOURCE = """// 🐚 source positions
 𝔽: Prop = enum { intro };
 true: 𝔽 = .intro;
-Box = <P: Prop> Prop :: struct { proof: P };
-boxed: Box<𝔽> = { proof: true };
+Box = <P: Prop> Prop :: struct (proof: P);
+boxed: Box<𝔽> = (proof: true);
 id = <P: Prop> (p: P) p;
 shadow = (x: 𝔽) (x: 𝔽) x;
 assume: 𝔽 = axiom;
 use = boxed.proof;
+named: (head: 𝔽, fallback: 𝔽) = (true, true);
+use_named = named.fallback;
 Nat: Type = enum { zero, succ: Nat };
 Eq = <A: Type, a: A> enum (b: A): Prop { refl: Eq<A,a>(a) };
 same: Eq<Nat,.zero>(.zero) = .refl;
@@ -203,7 +205,7 @@ use = proof
         c.update(SOURCE)
         self.assertFalse(c.diagnostics())
         hover = c.at("hover", SOURCE, SOURCE.index("id ="))
-        self.assertIn("<P: Prop> (P) P", hover["contents"]["value"])
+        self.assertIn("<P: Prop> (p: P) P", hover["contents"]["value"])
         p_hover = c.at("hover", SOURCE, SOURCE.index("p: P"))
         self.assertIn("p: P", p_hover["contents"]["value"])
         axiom = c.at("hover", SOURCE, SOURCE.index("assume"))
@@ -226,12 +228,17 @@ use = proof
         proj = SOURCE.index("boxed.proof") + len("boxed.")
         definition = c.at("definition", SOURCE, proj)
         self.assertEqual(definition["range"]["start"], position(SOURCE, SOURCE.index("proof: P")))
+        named_proj = SOURCE.index(".fallback") + 1
+        definition = c.at("definition", SOURCE, named_proj)
+        self.assertEqual(definition["range"]["start"], position(SOURCE, SOURCE.index("fallback: 𝔽")))
         for cursor, expected in ((intro, "intro"), (proj, "proof"),
                                  (SOURCE.index(".refl") + 1, "refl")):
             items = c.at("completion", SOURCE, cursor)
             self.assertEqual([p["label"] for p in items], [expected])
+        self.assertEqual([item["label"] for item in c.at("completion", SOURCE, named_proj)],
+                         ["head", "fallback"])
 
-        record = SOURCE.index("{ proof: true }") + len("{ ")
+        record = SOURCE.index("(proof: true)") + len("(")
         self.assertNotIn("proof", [item["label"] for item in c.at("completion", SOURCE, record)])
         self.assertIn("x", [item["label"] for item in c.at("completion", SOURCE, shadow_ref)])
         self.assertNotIn("Classical", [item["label"] for item in c.at("completion", SOURCE, shadow_ref)])
@@ -250,11 +257,15 @@ use = proof
         self.assertEqual([item["label"] for item in c.at("completion", incomplete, len(incomplete))],
                          ["intro"])
 
-        incomplete_record = SOURCE + "fresh: Box<𝔽> = {};"
+        incomplete_record = SOURCE + "fresh: Box<𝔽> = ();\n"
+        incomplete_pair = "fresh_pair: (first: 𝔽, second: 𝔽) = (true, );"
+        incomplete_record += incomplete_pair
         c.update(incomplete_record, 6)
         self.assertTrue(c.diagnostics(6))
-        fields = c.at("completion", incomplete_record, incomplete_record.rindex("{") + 1)
+        fields = c.at("completion", incomplete_record, incomplete_record.index("= ();") + len("= ("))
         self.assertEqual([item["label"] for item in fields], ["proof"])
+        fields = c.at("completion", incomplete_record, incomplete_record.rindex(")"))
+        self.assertEqual([item["label"] for item in fields], ["second"])
 
         witness = "fresh: Exists<Nat,(a) Eq<Nat,.zero>(a)> = .intro(.succ(.zero), .refl);"
         c.update(SOURCE + witness, 7)

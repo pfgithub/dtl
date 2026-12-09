@@ -131,18 +131,17 @@ class Compiler:
             case "tuple":
                 if type_mode:
                     return self.product(args[0], scope)
-                if not args[0]:
-                    return "dtUnit"
-                if any(ungroup(x).kind == "typed" for x in args[0]):
+                value = self.try_form(lambda: self.tuple_value(node, scope))
+                if value is None:
                     return self.product(args[0], scope)
-                value = f"dtTuple[{', '.join(self.checked(x, scope) for x in args[0])}]"
                 type_form = self.try_form(lambda: self.product(args[0], scope))
-                return f"dtChoice[{type_form}; {value}]" if type_form else value
+                named = any(self.parts(x)[1] is not None for x in args[0])
+                return f"dtChoice[{type_form}; {value}; {int(named)}]" if type_form else value
             case "sum":
                 return f"dtSum[{self.expr(args[0], scope, True)}; {self.expr(args[1], scope, True)}]"
             case "ascription":
                 annotation, value = args
-                return f"({self.checked(value, scope, is_sort(annotation))} : {self.expr(annotation, scope, True)})"
+                return self.ascribe(value, annotation, scope)
             case "call":
                 fn, arg = args
                 if ungroup(fn).kind == "ctor":
@@ -169,10 +168,6 @@ class Compiler:
                     if root.text not in scope and combined in self.globals:
                         return self.reference(Token(combined, root.start, token.end), scope)
                 return f"dtProjection[{self.expr(target, scope)}; {member(token.text)}; {token.start}; {token.end}]"
-            case "record":
-                return self.record(node, scope)
-            case "empty":
-                return f"dtEmpty[{node.start}; {node.end}]"
             case "block":
                 return self.block(args, scope)
             case "match":
@@ -197,9 +192,19 @@ class Compiler:
         pattern = ungroup(pattern)
         return pattern.args if pattern.kind == "typed" else (pattern, None)
 
+    def ascribe(self, value, annotation, scope):
+        ty = self.expr(annotation, scope, True)
+        return f"dtAscribe[{ty}; {self.checked(value, scope, is_sort(annotation))}]"
+
+    def labeled_type(self, token, symbol, ty):
+        if token.text == "_":
+            return ty
+        return f"dtLabeledType[{member(token.text)}; {symbol}; {ty}]"
+
     def product(self, values, scope, patterns=False):
         scope = scope.copy()
         binders = []
+        seen = set()
         for value in values:
             head, ty = self.parts(value)
             nested_pattern = patterns and ty is None and head.kind == "tuple"
@@ -211,7 +216,12 @@ class Compiler:
                              else self.expr(ty, scope, True))
                 head = ungroup(head)
                 if head.kind == "name":
-                    name = self.bind(head.args[0], scope)
+                    token = head.args[0]
+                    if token.text != "_" and token.text in seen:
+                        raise at(token, f"duplicate tuple label {token.text!r}")
+                    seen.add(token.text)
+                    name = self.bind(token, scope)
+                    type_expr = self.labeled_type(token, name, type_expr)
                 else:
                     name = self.fresh()
                     projections = dict(self.bind_pattern(head, name, scope))
@@ -241,6 +251,7 @@ class Compiler:
         scope = outer.copy()
         items = pattern.args[0]
         lets = []
+        names = {}
         if pattern.kind == "group":
             binders = []
             required = 0
@@ -260,7 +271,7 @@ class Compiler:
                 annotation = self.product(items, scope, patterns=not type_mode)
             head = self.parts(items[0])[0] if len(items) == 1 else None
             name = self.fresh(head.args[0].text) if head and head.kind == "name" else self.fresh()
-            lets = self.bind_pattern(pattern, name, scope, components_in_type=type_mode)
+            lets = self.bind_pattern(pattern, name, scope, components_in_type=type_mode, names=names)
             binders = [f"({name} : {annotation})" if annotation is not None else name]
             required = int(annotation is None)
             group = 0
@@ -271,7 +282,12 @@ class Compiler:
             expr = self.checked(body, scope)
             op, sep = "fun", "=>"
         expr = self.bind_info(expr, scope, outer)
-        term = f"({op} {' '.join(binders)} {sep} {self.lets(lets, expr)})"
+        if pattern.kind == "tuple" and not type_mode and any(
+                ungroup(self.parts(item)[0]).kind == "tuple" for item in items):
+            expr = self.destructure_term(name, self.pattern(pattern, scope, names), lets, expr)
+        else:
+            expr = self.lets(lets, expr)
+        term = f"({op} {' '.join(binders)} {sep} {expr})"
         if not type_mode:
             return f"dtLambda[{group}; {required}; {term}]"
         return term
@@ -290,7 +306,7 @@ class Compiler:
         lets = " ".join(f"let {name} := {value};" for name, value in bindings)
         return f"({lets} {final})"
 
-    def bind_pattern(self, node, value, scope, components_in_type=False):
+    def bind_pattern(self, node, value, scope, components_in_type=False, names=None):
         pattern, ty = self.parts(node)
         pattern = ungroup(pattern)
         if components_in_type and ty is None and pattern.kind != "tuple":
@@ -298,57 +314,80 @@ class Compiler:
         if ty is not None and not components_in_type:
             value = f"({value} : {self.expr(ty, scope, True)})"
         if pattern.kind == "name":
-            name = self.bind(pattern.args[0], scope)
+            token = pattern.args[0]
+            name = self.bind(token, scope)
+            if names is not None:
+                names[token.start] = name
             return [(name, value)]
         if pattern.kind == "tuple":
-            out = []
             values = pattern.args[0]
-            if not values:
-                return [(self.fresh(), f"({value} : PUnit.{{1}})")]
-            for i, sub in enumerate(values):
-                out.extend(self.bind_pattern(
-                    sub, f"dtPart[{value}; {i}; {len(values)}]", scope, components_in_type))
-            return out
-        if pattern.kind == "record":
             out = []
-            if not pattern.args[0]:
-                raise at(pattern, "an empty record pattern is not supported")
-            for token, sub in pattern.args[0]:
-                out.extend(self.bind_pattern(sub, f"dtProjection[{value}; {member(token.text)}; {token.start}; {token.end}]", scope))
+            for i, sub in enumerate(values):
+                head, ty = self.parts(sub)
+                if ty is None and ungroup(head).kind == "name" and name_of(head).text == "_":
+                    continue
+                out.extend(self.bind_pattern(
+                    sub, f"dtPart[{value}; {i}; {len(values)}]", scope, components_in_type, names))
+            if not out and not components_in_type:
+                out.append((self.fresh(), f"dtArity[{value}; {len(values)}]"))
             return out
         raise at(pattern, "lambda and definition inputs must be irrefutable patterns")
 
     def block(self, args, scope):
         bindings, body = args
         scope = scope.copy()
-        lets = []
+        steps = []
         for pat, ty, value in bindings:
             if ty is None:
                 pat, ty = self.parts(pat)
-            checked = self.checked(value, scope, is_sort(ty))
-            if ty:
-                checked = f"({checked} : {self.expr(ty, scope, True)})"
+            checked = self.ascribe(value, ty, scope) if ty else self.checked(value, scope)
             if ungroup(pat).kind == "name":
-                lets.extend(self.bind_pattern(pat, checked, scope))
+                steps.append((self.bind_pattern(pat, checked, scope), None))
             else:
                 temp = self.fresh()
-                lets.append((temp, checked))
-                lets.extend(self.bind_pattern(pat, temp, scope))
-        return self.lets(lets, self.bind_info(self.checked(body, scope), scope, {}))
+                names = {}
+                lets = self.bind_pattern(pat, temp, scope, names=names)
+                pattern = self.pattern(pat, scope, names)
+                steps.append(([(temp, checked)], (temp, pattern, lets)))
+        expr = self.bind_info(self.checked(body, scope), scope, {})
+        for binds, destructuring in reversed(steps):
+            if destructuring:
+                temp, pattern, lets = destructuring
+                expr = self.destructure_term(temp, pattern, lets, expr)
+            expr = self.lets(binds, expr)
+        return expr
 
-    def record(self, node, scope):
+    @staticmethod
+    def destructure_term(value, pattern, lets, body):
+        projections = ", ".join(f"({name}, {term})" for name, term in lets)
+        return f"dtDestructure[{value}; {pattern}; {projections}; {body}]"
+
+    def tuple_entries(self, items, scope):
         seen = set()
         parts = []
-        for token, value in node.args[0]:
+        for item in items:
+            head, value = self.parts(item)
+            if value is None:
+                parts.append(self.checked(head, scope))
+                continue
+            token = name_of(head)
+            if token.text == "_":
+                raise at(token, "a tuple label must be a name")
             if token.text in seen:
-                raise at(token, f"duplicate field {token.text!r}")
+                raise at(token, f"duplicate tuple label {token.text!r}")
             seen.add(token.text)
-            parts.append(f"{member(token.text)} {token.start} {token.end} := {self.checked(value, scope)}")
-        return f"dtRecord[{node.start}; {node.end}; {', '.join(parts)}]"
+            symbol = self.fresh(token.text)
+            self.result.symbols.append(Symbol(token, symbol, "field"))
+            label = f"/-DTL:{token.start}:{token.end}-/{member(token.text)}/-DTL:end-/"
+            parts.append(f"dtNamed[{label}; {symbol}; {token.start}; {token.end}; {self.checked(value, scope)}]")
+        return ", ".join(parts)
+
+    def tuple_value(self, node, scope):
+        return f"dtTuple[{node.start}; {node.end}; {self.tuple_entries(node.args[0], scope)}]"
 
     def constructor_value(self, tag, arg, scope):
         args = [] if arg is None else self.payload(arg)
-        text = ", ".join(self.checked(x, scope) for x in args)
+        text = self.tuple_entries(args, scope)
         return f"dtCtor[{member(tag.text)}; {tag.start}; {tag.end}; {text}]"
 
     @staticmethod
@@ -356,12 +395,14 @@ class Compiler:
         arg = ungroup(arg)
         return arg.args[0] if arg.kind == "tuple" else (arg,)
 
-    def pattern(self, node, scope):
+    def pattern(self, node, scope, names=None):
         node = ungroup(node)
         args = node.args
         if node.kind == "name":
             token = args[0]
-            return "_" if token.text == "_" else self.bind(token, scope)
+            if token.text == "_":
+                return "_"
+            return names[token.start] if names is not None else self.bind(token, scope)
         if node.kind == "ctor":
             token = args[0]
             return f"dtCtorPattern[{member(token.text)}; {token.start}; {token.end};]"
@@ -369,15 +410,11 @@ class Compiler:
             token = ungroup(args[0]).args[0]
             parts = ", ".join(self.pattern(x, scope) for x in self.payload(args[1]))
             return f"dtCtorPattern[{member(token.text)}; {token.start}; {token.end}; {parts}]"
-        if node.kind == "record":
-            fields = ", ".join(f"{member(k.text)} {k.start} {k.end} := {self.pattern(v, scope)}"
-                               for k, v in args[0])
-            return f"dtRecordPattern[{fields}]"
         if node.kind == "typed":
-            pattern = self.pattern(args[0], scope)
+            pattern = self.pattern(args[0], scope, names)
             return f"dtTypedPattern[{pattern}; {self.expr(args[1], scope, True)}]"
         if node.kind == "tuple":
-            return "dtTuplePattern[" + ", ".join(self.pattern(x, scope) for x in args[0]) + "]"
+            return "dtTuplePattern[" + ", ".join(self.pattern(x, scope, names) for x in args[0]) + "]"
         raise at(node, "invalid match pattern")
 
     def match_expr(self, node, scope):
@@ -476,11 +513,11 @@ class Compiler:
             target = global_name(name.text)
         if indexes:
             sort_expr = f"{indexes[0][1]} → {sort_expr}"
-        proof_record = kind == "struct" and sort_expr in ("Prop", "(Sort 0)")
-        command = "structure" if kind == "struct" and not proof_record else "inductive"
-        lines = [f"{command} {global_name(name.text)} {header} : {sort_expr} where"]
+        family_name = global_name(name.text)
+        members = []
         seen = set()
-        proof_fields = []
+        struct_fields = []
+        first_ref = len(self.result.references)
         for field in fields:
             token = field[0]
             if token.text in seen:
@@ -489,10 +526,7 @@ class Compiler:
             if kind == "struct":
                 ty = self.expr(field[1], scope, True)
                 backend_field = member(token.text)
-                if proof_record:
-                    proof_fields.append(f"({backend_field} : {ty})")
-                else:
-                    lines.append(f"  {backend_field} : {ty}")
+                struct_fields.append((backend_field, ty))
                 scope[token.text] = Symbol(token, backend_field, "field")
             else:
                 _, payload, result = field
@@ -505,17 +539,25 @@ class Compiler:
                         local_name = self.fresh()
                     else:
                         type_expr = self.expr(ty, local, True)
-                        local_name = self.bind(name_of(pat), local)
+                        parameter = name_of(pat)
+                        local_name = self.bind(parameter, local)
+                        type_expr = self.labeled_type(parameter, local_name, type_expr)
                     binders.append(f"({local_name} : {type_expr})")
                 return_type = self.expr(result, local, True) if result else target
-                lines.append(f"  | {member(token.text)} {' '.join(binders)} : {return_type}")
+                members.append(f"  | {member(token.text)} {' '.join(binders)} : {return_type}")
             self.result.symbols.append(Symbol(token, f"{global_name(name.text)}.{member(token.text)}",
                                               "field" if kind == "struct" else "constructor"))
-        if proof_record:
-            lines.append(f"  | mk {' '.join(proof_fields)} : {target}")
-            keys = " ".join(member(token.text) for token, _ in fields)
-            lines.append(f"dtRegisterRecord {global_name(name.text)} dtFields {keys}")
-        return "\n".join(lines)
+        command = "inductive"
+        if kind == "struct":
+            recursive = any(s.backend == family_name for _, s in self.result.references[first_ref:])
+            if recursive or sort_expr in ("Prop", "(Sort 0)"):
+                binders = " ".join(f"({field} : {ty})" for field, ty in struct_fields)
+                keys = " ".join(field for field, _ in struct_fields)
+                members = [f"  | mk {binders} : {target}", f"dtRegisterRecord {family_name} dtFields {keys}"]
+            else:
+                command = "structure"
+                members = [f"  {field} : {ty}" for field, ty in struct_fields]
+        return "\n".join([f"{command} {family_name} {header} : {sort_expr} where", *members])
 
     def register(self, decl, kind="declaration"):
         name = decl.args[0]
@@ -535,12 +577,7 @@ class Compiler:
         shape = self.family_shape(decl)
         if shape:
             symbol = self.register(decl, "family")
-            if shape[4] == "struct":
-                del self.globals[token.text]
-                command = self.family(decl, shape)
-                self.globals[token.text] = symbol
-            else:
-                command = self.family(decl, shape)
+            command = self.family(decl, shape)
         elif value.kind == "axiom":
             if not annotation:
                 raise at(value, "axiom requires a complete explicit type")

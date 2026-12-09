@@ -1,41 +1,41 @@
 False: Prop = enum {}
 True: Prop = enum { true }
 
-Not = (P: Prop) Prop :: struct {
+Not = (P: Prop) Prop :: struct (
     contradiction: (P) False
-}
+)
 
-Equiv = (P: Prop, Q: Prop) Prop :: struct {
+Equiv = (P: Prop, Q: Prop) Prop :: struct (
     forward: (P) Q
     backward: (Q) P
-}
+)
 
-Equiv.refl = (P: Prop) Equiv(P, P) :: {
+Equiv.refl = (P: Prop) Equiv(P, P) :: (
     forward: (p) p
     backward: (p) p
-}
+)
 
-Equiv.symm = (P: Prop, Q: Prop) (equiv_p_q: Equiv(P, Q)) Equiv(Q, P) :: {
+Equiv.symm = (P: Prop, Q: Prop) (equiv_p_q: Equiv(P, Q)) Equiv(Q, P) :: (
     forward: equiv_p_q.backward
     backward: equiv_p_q.forward
-}
+)
 
-Equiv.trans = (P: Prop, Q: Prop, R: Prop) (equiv_p_q: Equiv(P, Q), equiv_q_r: Equiv(Q, R)) Equiv(P, R) :: {
+Equiv.trans = (P: Prop, Q: Prop, R: Prop) (equiv_p_q: Equiv(P, Q), equiv_q_r: Equiv(Q, R)) Equiv(P, R) :: (
     forward: (p) equiv_q_r.forward(equiv_p_q.forward(p)),
     backward: (r) equiv_p_q.backward(equiv_q_r.backward(r)),
-}
+)
 
-and_comm_equiv = (P: Prop, Q: Prop) Equiv((P, Q), (Q, P)) :: {
+and_comm_equiv = (P: Prop, Q: Prop) Equiv((P, Q), (Q, P)) :: (
     forward: ((p, q)) (q, p)
     backward: ((q, p)) (p, q)
-}
+)
 
-or_comm_equiv = (P: Prop, Q: Prop) Equiv(P | Q, Q | P) :: {
+or_comm_equiv = (P: Prop, Q: Prop) Equiv(P | Q, Q | P) :: (
     forward: (p_or_q) match p_or_q {p: P => p, q: Q => q}
     backward: (q_or_p) match q_or_p {q: Q => q, p: P => p}
-}
+)
 
-distributivity = (P: Prop, Q: Prop, R: Prop) Equiv((P, Q | R), (P, Q) | (P, R)) :: {
+distributivity = (P: Prop, Q: Prop, R: Prop) Equiv((P, Q | R), (P, Q) | (P, R)) :: (
     forward: ((p, or_q_r)) match or_q_r {
         q: Q => (p, q)
         r: R => (p, r)
@@ -44,20 +44,20 @@ distributivity = (P: Prop, Q: Prop, R: Prop) Equiv((P, Q | R), (P, Q) | (P, R)) 
         (p, q): (P, Q) => (p, q)
         (p, r): (P, R) => (p, r)
     }
-}
+)
 
-de_morgan = (P: Prop, Q: Prop) Equiv(Not(P | Q), (Not(P), Not(Q))) :: {
+de_morgan = (P: Prop, Q: Prop) Equiv(Not(P | Q), (Not(P), Not(Q))) :: (
     forward: (not_p_q) (
-        {contradiction: (pretend_p) not_p_q.contradiction(pretend_p)}
-        {contradiction: (pretend_q) not_p_q.contradiction(pretend_q)}
+        (contradiction: (pretend_p) not_p_q.contradiction(pretend_p))
+        (contradiction: (pretend_q) not_p_q.contradiction(pretend_q))
     )
-    backward: ((not_p, not_q)) {
+    backward: ((not_p, not_q)) (
         contradiction: (pretend_p_or_q) match pretend_p_or_q {
             pretend_p: P => not_p.contradiction(pretend_p)
             pretend_q: Q => not_q.contradiction(pretend_q)
         }
-    }
-}
+    )
+)
 
 excluded_middle: (P: Prop) P | Not(P) = axiom;
 False.prove_anything = <P: Prop> (h: False) P :: match h {};

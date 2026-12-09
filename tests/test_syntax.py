@@ -32,8 +32,8 @@ c = (x // separator
  y)
 d = { x: T = x
       (a, b) = c; a }
-e = { x: T
-      y: T }
+e = (x: T
+     y: T)
 f =
   (x) x
 """
@@ -44,11 +44,12 @@ f =
         self.assertEqual(len(pair.args[0]), 2)
         self.assertEqual([head.kind for head, _, _ in block.args[0]], ["name", "tuple"])
         self.assertEqual(block.args[1].kind, "name")
-        self.assertEqual(record.kind, "record")
+        self.assertEqual(record.kind, "tuple")
+        self.assertEqual([part.kind for part in record.args[0]], ["typed", "typed"])
         self.assertEqual(function.kind, "function")
 
     def test_block_result_and_recovery(self):
-        for body in ("{ x = value }", "{ let x = value; x }", "{ value; x = value }"):
+        for body in ("{}", "{ field: value }", "struct {}", "{ x = value }", "{ let x = value; x }", "{ value; x = value }"):
             with self.subTest(body=body):
                 declarations, errors = Parser(f"bad = {body}\ngood = value").file()
                 self.assertEqual([item.args[0].text for item in declarations], ["good"])

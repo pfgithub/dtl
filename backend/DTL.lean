@@ -36,6 +36,41 @@ private def tupleMark (type : Expr) : MetaM (Name × Expr × Expr) := do
   | some ``DataTuple => return (``DataTuple.mk, arity, payload)
   | _ => throwError "expected a tuple type, got {type}"
 
+-- Keep labels in elaborator metadata so they do not change kernel conversion.
+abbrev TupleView (A : Sort u) (value : A) : A := value
+
+private def tupleLabel? (type : Expr) : Option (Name × Name × Expr) := do
+  let .mdata data body := type.headBeta | none
+  let label := data.getString `dtl.label
+  guard (!label.isEmpty)
+  return (Name.mkSimple label, Name.mkSimple (data.getString `dtl.symbol), body)
+
+private def labelType (label symbol : Name) (type : Expr) : Expr :=
+  let data := (KVMap.empty.setString `dtl.label label.getString!).setString `dtl.symbol symbol.getString!
+  .mdata data type
+
+private partial def eraseTupleLabels (expr : Expr) : Expr :=
+  expr.replace fun
+    | .mdata data type =>
+      if (data.getString `dtl.label).isEmpty then none else some (eraseTupleLabels type)
+    | _ => none
+
+syntax "dtLabeledType[" ident ";" ident ";" term "]" : term
+elab_rules : term
+  | `(dtLabeledType[ $label:ident ; $symbol:ident ; $type:term ]) => do
+    return labelType label.getId symbol.getId (← elabType type)
+
+private def tupleSlots (payload : Expr) (arity : Nat) : Array (Option Name) := Id.run do
+  let mut result := #[]
+  let mut payload := payload
+  for i in [:arity] do
+    if i + 1 == arity then return result.push ((tupleLabel? payload).map (·.1))
+    let #[head, tail] := payload.getAppArgs | return result
+    result := result.push ((tupleLabel? head).map (·.1))
+    let .lam _ _ body _ := tail | return result
+    payload := body
+  return result
+
 inductive ProofSum (P Q : Prop) : Prop where
   | left : P → ProofSum P Q
   | right : Q → ProofSum P Q
@@ -109,59 +144,6 @@ private def specialized (ctor : Name) (params : Array Expr) (result : Expr) : Me
     | throwError "expected a nominal type, got {result}"
   return mkAppN (mkConst ctor levels) params
 
-private partial def tupleValue (items : List Term) (type : Expr) : TermElabM Expr := do
-  if items.length == 1 then
-    return ← typed items[0]! type
-  let (ctor, params) ← tupleCtor type
-  let fn ← specialized ctor params type
-  match items with
-  | [] =>
-    unless ctor == ``PUnit.unit do throwError "empty tuple requires unit, got {type}"
-    return fn
-  | x :: rest =>
-    let .forallE _ domain body _ ← whnf (← inferType fn)
-      | throwError "tuple arity mismatch for {type}"
-    let value ← typed x domain
-    let fn := mkApp fn value
-    let .forallE _ domain _ _ ← whnf (body.instantiate1 value)
-      | throwError "tuple arity mismatch for {type}"
-    return mkApp fn (← tupleValue rest domain)
-
-private partial def inferTuple (items : List Term) : TermElabM Expr := do
-  match items with
-  | [] => return Lean.mkConst ``PUnit.unit [.succ .zero]
-  | [x] => elabTerm x none
-  | x :: xs =>
-    let e ← elabTerm x none
-    let tail ← inferTuple xs
-    let t ← inferType e
-    let s ← inferType tail
-    withLocalDeclD `component t fun binder => do
-      let family ← mkLambdaFVars #[binder] s
-      let ctor := if (← isProp t) && (← isProp s) then ``ProofPair.mk else ``PSigma.mk
-      mkAppOptM ctor #[some t, some family, some e, some tail]
-
-syntax (name := dtTuple) "dtTuple[" term,* "]" : term
-@[term_elab dtTuple] def elaborateTuple : TermElab := fun stx ty => do
-    let `(dtTuple[ $xs:term,* ]) := stx | throwUnsupportedSyntax
-    if let some t := ty then
-      if !(← whnf t).isMVar then
-        let (ctor, arity, payload) ← tupleMark t
-        unless ← isDefEq arity (mkNatLit xs.getElems.size) do
-          throwError "tuple arity mismatch for {t}"
-        let wrapper ← specialized ctor #[arity, payload] t
-        return mkApp wrapper (← tupleValue xs.getElems.toList payload)
-    let payload ← inferTuple xs.getElems.toList
-    let ty ← markTuple xs.getElems.size (← inferType payload)
-    let (ctor, arity, t) ← tupleMark ty
-    return mkApp (← specialized ctor #[arity, t] ty) payload
-
-syntax (name := dtUnitSyntax) "dtUnit" : term
-@[term_elab dtUnitSyntax] def elaborateUnit : TermElab := fun _ type => do
-  if let some t := type then
-    if (← whnf t).isSort then return Lean.mkConst ``PUnit [.succ .zero]
-  return Lean.mkConst ``PUnit.unit [.succ .zero]
-
 private def tupleComponent (boxed : Expr) (part arity : Nat) : TermElabM Expr := do
   let ty ← inferType boxed
   let (ctor, count, _) ← tupleMark ty
@@ -185,11 +167,6 @@ private def tupleComponent (boxed : Expr) (part arity : Nat) : TermElabM Expr :=
     index := index - 1
     remaining := remaining - 1
   throwError "invalid tuple projection"
-
-syntax "dtPart[" term ";" num ";" num "]" : term
-elab_rules : term
-  | `(dtPart[ $x:term ; $i:num ; $arity:num ]) => do
-    tupleComponent (← elabTerm x none) i.getNat arity.getNat
 
 syntax "dtSum[" term ";" term "]" : term
 elab_rules : term
@@ -222,31 +199,40 @@ private def inject (value : Expr) (path : List (Name × Expr)) : TermElabM Expr 
     let fn ← specialized ctor (← whnf ty).getAppArgs ty
     return mkApp fn e) value
 
-syntax (name := choiceSyntax) "dtChoice[" term ";" term "]" : term
+syntax (name := choiceSyntax) "dtChoice[" term ";" term (";" num)? "]" : term
 
 @[term_elab choiceSyntax] def elaborateChoice : TermElab := fun stx expectedType => do
-  let `(dtChoice[ $asType:term ; $asValue:term ]) := stx | throwUnsupportedSyntax
+  let `(dtChoice[ $asType:term ; $asValue:term $[; $prefer:num]? ]) := stx | throwUnsupportedSyntax
   if let some t := expectedType then
-    if (← whnf t).isSort then return ← elabTerm asType expectedType
+    let reduced ← whnf t
+    if reduced.isSort then return ← elabTerm asType expectedType
+    if !reduced.isMVar then return ← elabTerm asValue expectedType (implicitLambda := false)
+  if (prefer.map (·.getNat)).getD 0 == 1 then
+    if let some type ← attempt (elabTerm asType expectedType) then return type
   elabTerm asValue expectedType (implicitLambda := false)
 
 private def userName (name : Name) : Bool :=
   (`DTLUser).isPrefixOf name
 
-initialize proofRecords : EnvExtension (NameMap (Array Name)) ← registerEnvExtension (pure {})
+initialize inductiveStructs : EnvExtension (NameMap (Array Name)) ← registerEnvExtension (pure {})
 
 syntax "dtRegisterRecord " ident " dtFields " ident* : command
 elab_rules : command
   | `(dtRegisterRecord $name:ident dtFields $keys:ident*) =>
-    modifyEnv fun env => proofRecords.modifyState env (·.insert name.getId (keys.map (·.getId)))
+    modifyEnv fun env => inductiveStructs.modifyState env (·.insert name.getId (keys.map (·.getId)))
 
 private def recordFields (env : Environment) (name : Name) : Option (Array Name) :=
-  (getStructureInfo? env name).map (·.fieldNames) <|> (proofRecords.getState env).find? name
+  (getStructureInfo? env name).map (·.fieldNames) <|> (inductiveStructs.getState env).find? name
 
 private def recordConstructor (env : Environment) (name : Name) : Name :=
   if (getStructureInfo? env name).isSome then (getStructureCtor env name).name else name ++ `mk
 
-private partial def proofField (value recordType : Expr) (name : Name)
+private def recordShape (env : Environment) (type : Expr) : Option (Name × Array Name) := do
+  let name ← type.getAppFn.constName?
+  guard (userName name)
+  return (name, ← recordFields env name)
+
+private partial def inductiveField (value recordType : Expr) (name : Name)
     (index : Nat) : TermElabM Expr := do
   let parameters := recordType.getAppArgs
   let ctor ← specialized (name ++ `mk) parameters recordType
@@ -258,28 +244,52 @@ private partial def proofField (value recordType : Expr) (name : Name)
       for j in [:earlier.size] do
         let x := earlier[j]!
         if type.containsFVar x.fvarId! then
-          type := type.replaceFVar x (← proofField receiver recordType name j)
+          type := type.replaceFVar x (← inductiveField receiver recordType name j)
       mkLambdaFVars #[receiver] type
-  let recFn ← applyAll (← mkConstWithFreshMVarLevels (name ++ `rec)) parameters
+  let recFn ← applyAll (← mkConstWithFreshMVarLevels (name ++ `casesOn)) parameters
   let .forallE _ motiveType _ _ ← whnf (← inferType recFn)
     | throwError "invalid record recursor"
   unless ← isDefEq (← inferType project) motiveType do
     throwError "record field requires elimination into a sort forbidden for {recordType}"
-  let recFn := mkApp recFn project
+  let recFn ← applyChecked (mkApp recFn project) value
   let .forallE _ minorType _ _ ← whnf (← inferType recFn)
     | throwError "invalid record constructor case"
   let ctorInfo ← getConstInfoCtor (name ++ `mk)
   let minor ← forallBoundedTelescope minorType (some ctorInfo.numFields) fun xs _ => do
     let some field := xs[index]? | throwError "invalid record field"
     mkLambdaFVars xs field
-  applyAll recFn #[minor, value]
+  applyChecked recFn minor
 
 private def projectField (value recordType : Expr) (name field : Name) : TermElabM Expr := do
-  if let some keys := (proofRecords.getState (← getEnv)).find? name then
+  if let some keys := (inductiveStructs.getState (← getEnv)).find? name then
     let some index := keys.idxOf? field | throwError "unknown record field"
-    proofField value recordType name index
+    inductiveField value recordType name index
   else
     mkProjection value field
+
+syntax "dtArity[" term ";" num "]" : term
+syntax "dtPart[" term ";" num ";" num "]" : term
+elab_rules : term
+  | `(dtArity[ $x:term ; $n:num ]) => do
+    let value ← elabTerm x none
+    let type ← whnf (← inferType value)
+    if let some (_, fields) := recordShape (← getEnv) type then
+      unless fields.size == n.getNat do throwError "tuple pattern arity mismatch"
+    else if type.isAppOf ``PUnit then
+      unless n.getNat == 0 do throwError "tuple pattern arity mismatch"
+    else
+      let (_, arity, _) ← tupleMark type
+      unless ← isDefEq arity (mkNatLit n.getNat) do throwError "tuple pattern arity mismatch"
+    return value
+  | `(dtPart[ $x:term ; $i:num ; $n:num ]) => do
+    let value ← elabTerm x none
+    let type ← whnf (← inferType value)
+    if let some (name, fields) := recordShape (← getEnv) type then
+      unless fields.size == n.getNat do throwError "tuple pattern arity mismatch"
+      let some field := fields[i.getNat]? | throwError "invalid tuple projection"
+      projectField value type name field
+    else
+      tupleComponent value i.getNat n.getNat
 
 private def finalBinder (n : Name) : Bool :=
   (n.getString!).startsWith "last_"
@@ -442,6 +452,7 @@ private partial def render (e : Expr) (prec : Nat := 0) (depth : Nat := 160) : M
       let right ← render args[1]! 2 fuel
       let text := left ++ " | " ++ right
       return if prec <= 1 then text else "{" ++ text ++ "}"
+    if head.isConstOf ``TupleView then return ← render args[1]! prec fuel
     if head.isConstOf ``ProofTuple || head.isConstOf ``DataTuple then
       let count := (← getNatValue? args[0]!).getD 1
       let parts ← renderTuple args[1]! count fuel
@@ -491,17 +502,19 @@ where
   explicitInputs (name : Name) (payload : Expr) (count : Nat) (parts : Array String)
       (wrap body : Expr) (fuel : Nat) : MetaM String := do
     if count <= 1 then
-      return ← withLocalDeclD name payload fun x => do
-        let input := showName name ++ ": " ++ (← render payload 0 fuel)
+      let binder := ((tupleLabel? payload).map (·.1)).getD name
+      return ← withLocalDeclD binder payload fun x => do
+        let input ← renderSlot payload fuel
         let rhs ← render (body.instantiate1 (mkApp wrap x).headBeta) 0 fuel
         return "(" ++ String.intercalate ", " (parts.push input).toList ++ ") " ++ rhs
     let payload ← whnf payload
     let #[first, tail] := payload.getAppArgs | return "…"
     let ctor := if payload.getAppFn.isConstOf ``ProofPair then ``ProofPair.mk else ``PSigma.mk
-    let name := if tail.isLambda && tail.bindingName! != `component then tail.bindingName!
-                else Name.mkSimple s!"arg{parts.size + 1}"
+    let fallback := if tail.isLambda && tail.bindingName! != `component then tail.bindingName!
+                    else Name.mkSimple s!"arg{parts.size + 1}"
+    let name := ((tupleLabel? first).map (·.1)).getD fallback
     withLocalDeclD name first fun x => do
-      let input := showName name ++ ": " ++ (← render first 0 fuel)
+      let input ← renderSlot first fuel
       let constructor ← specialized ctor #[first, tail] payload
       let next ← withLocalDeclD `tail (mkApp tail x).headBeta fun t =>
         mkLambdaFVars #[t] (mkApp wrap (mkAppN constructor #[x, t]))
@@ -556,14 +569,19 @@ where
     return out
 
   renderTuple (ty : Expr) (count fuel : Nat) : MetaM (List String) := do
-    if count <= 1 then return [← render ty 0 fuel]
+    if count <= 1 then return [← renderSlot ty fuel]
     let #[first, tail] := ty.getAppArgs | return [← render ty 0 fuel]
-    let a ← render first 0 fuel
+    let a ← renderSlot first fuel
     let tail ← instantiateMVars tail
     if let .lam n d b _ := tail then
-      let first := if b.hasLooseBVar 0 then showName n ++ ": " ++ a else a
+      let first := if b.hasLooseBVar 0 && (tupleLabel? first).isNone then showName n ++ ": " ++ a else a
       return first :: (← withLocalDeclD n d fun x => renderTuple (b.instantiate1 x) (count - 1) fuel)
     return [a, ← render tail 0 fuel]
+
+  renderSlot (ty : Expr) (fuel : Nat) : MetaM String := do
+    if let some (label, _, body) := tupleLabel? ty then
+      return showName label ++ ": " ++ (← render body 0 fuel)
+    render ty 0 fuel
 
   renderValues (value : Expr) (count fuel : Nat) : MetaM (List String) := do
     if count <= 1 then return [← render value 0 fuel]
@@ -612,13 +630,31 @@ register_option dtl.editor : Bool := {
   descr := "emit source-span type information for the DTL language server"
 }
 
+private def fieldSlots (type : Expr) : MetaM (Option (Array (Option Name))) := do
+  let ty ← whnf type
+  if let some (_, fields) := recordShape (← getEnv) ty then
+    return some (fields.map some)
+  if ty.isAppOf ``ProofTuple || ty.isAppOf ``DataTuple then
+    let #[arity, payload] := ty.getAppArgs | return none
+    let some count ← getNatValue? arity | return none
+    return some (tupleSlots payload count)
+  return none
+
+syntax "dtAscribe[" term ";" term "]" : term
+elab_rules : term
+  | `(dtAscribe[ $type:term ; $value:term ]) => do
+    let type ← elabType type
+    let value ← typed value type
+    if (← inferType value).equal type then return value
+    mkAppM ``TupleView #[type, value]
+
 private def memberInfo (type : Expr) : MetaM (Array (String × String)) := do
+  if let some slots ← fieldSlots type then
+    return (slots.filterMap id).map fun name => (name.getString!, "field")
   let ty ← whnf type
   let some head := ty.getAppFn.constName? | return #[]
   if head == ``Quot then return #[("m_696e74726f", "constructor")]
   unless userName head do return #[]
-  if let some keys := recordFields (← getEnv) head then
-    return keys.map fun n => (n.getString!, "field")
   if let some (.inductInfo info) := (← getEnv).find? head then
     return info.ctors.toArray.map fun n => (n.getString!, "constructor")
   return #[]
@@ -630,6 +666,7 @@ private def observe (span : Syntax) (start stop : Nat) (type : Expr)
     ("start", toJson start), ("end", toJson stop), ("type", toJson (← render type)),
     ("expected", toJson (← want.mapM fun w => render w)),
     ("members", toJson (← memberInfo (want.getD type))),
+    ("slots", toJson ((← fieldSlots (want.getD type)).map (·.map (·.map showName)))),
     ("symbol", toJson (target.map showName))]
   logInfoAt span ("DTLSITE:" ++ payload.compress)
 
@@ -645,11 +682,17 @@ elab_rules : term
   | `(dtProjection[ $value:term ; $field:ident ; $start:num ; $stop:num ]) => do
     let e ← elabTerm value none
     let ty ← whnf (← inferType e)
-    let some n := ty.getAppFn.constName? | throwError "expected a record, got {ty}"
-    if let some keys := recordFields (← getEnv) n then
-      if userName n && keys.contains field.getId then
-        let value ← projectField e ty n field.getId
-        observe field start.getNat stop.getNat (← inferType value) (some ty) (some (n ++ field.getId))
+    if let some (name, keys) := recordShape (← getEnv) ty then
+      if keys.contains field.getId then
+        let value ← projectField e ty name field.getId
+        observe field start.getNat stop.getNat (← inferType value) (some ty) (some (name ++ field.getId))
+        return value
+    else if let some slots ← fieldSlots ty then
+      if let some index := slots.idxOf? (some field.getId) then
+        let value ← tupleComponent e index slots.size
+        let type ← instantiateMVars (← inferType value)
+        let symbol := (tupleLabel? type).map (·.2.1)
+        observe field start.getNat stop.getNat type (some ty) symbol
         return value
     observe field start.getNat stop.getNat ty (some ty)
     throwError "no such field on {ty}"
@@ -663,33 +706,95 @@ syntax (name := bindingsSyntax) "dtBindings[" ("(" ident "," num "," num ")"),* 
       observe id start.getNat stop.getNat (← inferType e)
   elabTermEnsuringType body type (implicitLambda := false)
 
-declare_syntax_cat dtField
-syntax ident num num ":=" term : dtField
-syntax (name := recordSyntax) "dtRecord[" num ";" num ";" dtField,* "]" : term
+syntax "dtNamed[" ident ";" ident ";" num ";" num ";" term "]" : term
 
-@[term_elab recordSyntax] def elaborateRecord : TermElab := fun stx type => do
-  let `(dtRecord[ $start:num ; $stop:num ; $fields:dtField,* ]) := stx
-    | throwUnsupportedSyntax
-  let t ← expected type
-  let r ← whnf t
-  let some name := r.getAppFn.constName? | throwError "record literal needs a known expected structure"
-  let env ← getEnv
-  let some keys := recordFields env name | throwError "expected a structure, got {t}"
-  unless userName name do throwError "expected a source structure, got {t}"
-  observe stx start.getNat stop.getNat t type
-  let mut contents : NameMap (Ident × TSyntax `num × TSyntax `num × Term) := {}
-  for field in fields.getElems do
-    let `(dtField| $id:ident $a:num $b:num := $term:term) := field | throwUnsupportedSyntax
-    unless keys.contains id.getId do throwErrorAt id "no such record field"
-    contents := contents.insert id.getId (id, a, b, term)
-  let mut value ← specialized (recordConstructor env name) r.getAppArgs r
-  for key in keys do
-    let some (id, a, b, term) := contents.find? key | throwError "missing record fields"
-    let .forallE _ required _ _ ← whnf (← inferType value)
-      | throwError "invalid record constructor signature"
-    observe id a.getNat b.getNat required (some t) (some (name ++ key))
-    value := mkApp value (← typed term required)
-  return value
+private structure EntryLabel where
+  field : Ident
+  symbol : Name
+  start : Nat
+  stop : Nat
+
+private structure Entry where
+  term : Term
+  label : Option EntryLabel := none
+  deriving Inhabited
+
+private def entry (term : Term) : Entry :=
+  if let `(dtNamed[ $field:ident ; $symbol:ident ; $start:num ; $stop:num ; $value:term ]) := term then
+    ⟨value, some ⟨field, symbol.getId, start.getNat, stop.getNat⟩⟩
+  else ⟨term, none⟩
+
+private def checkEntry (item : Entry) (domain : Expr) (index : Nat) (container : Expr)
+    (field : Option (Name × Name) := none) : TermElabM Expr := do
+  if let some label := item.label then
+    let slot := field <|> ((tupleLabel? (← instantiateMVars domain)).map fun (name, symbol, _) => (name, symbol))
+    let some (name, symbol) := slot
+      | throwErrorAt label.field "tuple slot {index + 1} has no label"
+    unless label.field.getId == name do
+      throwErrorAt label.field "tuple slot {index + 1} expects label {name}, got {label.field.getId}"
+    observe label.field label.start label.stop domain (some container) (some symbol)
+  typed item.term domain
+
+private partial def tupleValue (items : List Entry) (type container : Expr) (index : Nat) :
+    TermElabM Expr := do
+  match items with
+  | [] => throwError "invalid empty tuple payload"
+  | [item] => checkEntry item type index container
+  | item :: rest =>
+    let (ctor, params) ← tupleCtor type
+    let fn ← specialized ctor params type
+    let .forallE _ domain body _ ← whnf (← inferType fn)
+      | throwError "tuple arity mismatch for {container}"
+    let value ← checkEntry item domain index container
+    let .forallE _ tail _ _ ← whnf (body.instantiate1 value)
+      | throwError "tuple arity mismatch for {container}"
+    return mkApp2 fn value (← tupleValue rest tail container (index + 1))
+
+private partial def inferTuple (items : List Entry) : TermElabM (Expr × Expr) := do
+  let item :: rest := items | throwError "invalid empty tuple payload"
+  let value ← elabTerm item.term none
+  let inferred ← instantiateMVars (← inferType value)
+  let mut type := ((tupleLabel? inferred).map (·.2.2)).getD inferred
+  if let some label := item.label then
+    type := labelType label.field.getId label.symbol type
+    observe label.field label.start label.stop type none (some label.symbol)
+  if rest.isEmpty then return (type, value)
+  let (tailType, tail) ← inferTuple rest
+  withLocalDeclD `component type fun binder => do
+    let family ← mkLambdaFVars #[binder] tailType
+    let ctor := if (← isProp type) && (← isProp tailType) then ``ProofPair.mk else ``PSigma.mk
+    let pair ← mkAppOptM ctor #[some type, some family, some value, some tail]
+    return (← inferType pair, pair)
+
+syntax (name := dtTuple) "dtTuple[" num ";" num ";" term,* "]" : term
+@[term_elab dtTuple] def elaborateTuple : TermElab := fun stx expectedType => do
+  let `(dtTuple[ $start:num ; $stop:num ; $terms:term,* ]) := stx | throwUnsupportedSyntax
+  let items := terms.getElems.map entry
+  if let some type := expectedType then
+    let reduced ← whnf type
+    if let some (name, fields) := recordShape (← getEnv) reduced then
+      observe stx start.getNat stop.getNat type expectedType
+      unless fields.size == items.size do
+        throwError "tuple arity mismatch for {type}: expected {fields.size}, got {items.size}"
+      let mut fn ← specialized (recordConstructor (← getEnv) name) reduced.getAppArgs reduced
+      for i in [:fields.size] do
+        let .forallE _ domain _ _ ← whnf (← inferType fn)
+          | throwError "invalid struct constructor signature"
+        let field := fields[i]!
+        let value ← checkEntry items[i]! domain i type (some (field, name ++ field))
+        fn := mkApp fn value
+      return fn
+    if !reduced.isMVar && !(items.isEmpty && reduced.isAppOf ``PUnit) then
+      observe stx start.getNat stop.getNat type expectedType
+      let (ctor, arity, payload) ← tupleMark type
+      unless ← isDefEq arity (mkNatLit items.size) do throwError "tuple arity mismatch for {type}"
+      let wrapper ← specialized ctor #[arity, payload] type
+      return mkApp wrapper (← tupleValue items.toList payload type 0)
+  if items.isEmpty then return mkConst ``PUnit.unit [.succ .zero]
+  let (payload, value) ← inferTuple items.toList
+  let type ← markTuple items.size payload
+  let (ctor, arity, payload) ← tupleMark type
+  return mkApp (← specialized ctor #[arity, payload] type) value
 
 syntax (name := audit) "dtAudit " ident ("allow" ident*)? : command
 
@@ -718,21 +823,6 @@ elab_rules : command
 
 
 
-syntax (name := emptySyntax) "dtEmpty[" num ";" num "]" : term
-
-@[term_elab emptySyntax] def elaborateEmpty : TermElab := fun stx type => do
-  let `(dtEmpty[ $start:num ; $stop:num ]) := stx | throwUnsupportedSyntax
-  if let some t := type then
-    let r ← whnf t
-    if let some n := r.getAppFn.constName? then
-      if userName n && (recordFields (← getEnv) n).isSome then
-        observe stx start.getNat stop.getNat t type
-        let x ← specialized (recordConstructor (← getEnv) n) r.getAppArgs r
-        let ty ← inferType x
-        if ← isDefEq ty t then return x
-        throwError "record literal is missing fields"
-  throwError "empty braces require a record type. Use '{ () }' for a block returning unit."
-
 syntax (name := ctorSyntax) "dtCtor[" ident ";" num ";" num ";" term,* "]" : term
 
 @[term_elab ctorSyntax] def elaborateConstructor : TermElab := fun stx type => do
@@ -756,22 +846,23 @@ syntax (name := ctorSyntax) "dtCtor[" ident ";" num ";" num ";" term,* "]" : ter
   let fnType ← inferType original
   observe tag start.getNat stop.getNat fnType (some t) (some ctor)
   let mut fn := original
-  if let #[single] := args.getElems then
-    if fieldCount > 1 then
+  let entries := args.getElems.map entry
+  if let #[single] := entries then
+    if fieldCount > 1 && single.label.isNone then
       let domain ← forallBoundedTelescope fnType (some fieldCount) fun fields _ => do
         markTuple fieldCount (← foldPair fields 0)
-      let value ← typed single domain
+      let value ← typed single.term domain
       for index in [:fieldCount] do
         fn ← applyChecked fn (← tupleComponent value index fieldCount)
     else
       let .forallE _ domain _ _ ← whnf (← inferType fn)
         | throwError "too many constructor arguments for {t}"
-      fn := mkApp fn (← typed single domain)
+      fn := mkApp fn (← checkEntry single domain 0 t)
   else
-    for arg in args.getElems do
+    for i in [:entries.size] do
       let .forallE _ domain _ _ ← whnf (← inferType fn)
         | throwError "too many constructor arguments for {t}"
-      fn := mkApp fn (← typed arg domain)
+      fn := mkApp fn (← checkEntry entries[i]! domain i t)
   let actual ← inferType fn
   unless ← isDefEq actual t do
     throwError "constructor has type {actual}, expected {t}"
@@ -780,7 +871,6 @@ syntax (name := ctorSyntax) "dtCtor[" ident ";" num ";" num ";" term,* "]" : ter
 syntax "dtCtorPattern[" ident ";" num ";" num ";" term,* "]" : term
 syntax "dtTypedPattern[" term ";" term "]" : term
 syntax "dtTuplePattern[" term,* "]" : term
-syntax "dtRecordPattern[" dtField,* "]" : term
 declare_syntax_cat dtArm
 declare_syntax_cat dtAux
 syntax "|" term ("with" "(" term,* ")")? "=>" term : dtArm
@@ -819,8 +909,14 @@ where
         throwError "pattern has type {t}, expected {ty}"
       flattenPattern p ty
     | `(dtTuplePattern[ $ps:term,* ]) =>
+      let reduced ← whnf ty
+      if let some (name, fields) := recordShape (← getEnv) reduced then
+        unless ps.getElems.size == fields.size do throwError "tuple pattern arity mismatch"
+        let ctor := recordConstructor (← getEnv) name
+        let applied ← specialized ctor reduced.getAppArgs reduced
+        return ← ctorPatterns (mkIdent ctor) ps.getElems.toList (← inferType applied) #[]
       if ps.getElems.isEmpty then
-        unless (← whnf ty).getAppFn.isConstOf ``PUnit do throwError "unit pattern requires unit"
+        unless reduced.isAppOf ``PUnit do throwError "unit pattern requires unit"
         return #[← `(PUnit.unit)]
       let (ctor, arity, payload) ← tupleMark ty
       unless ← isDefEq arity (mkNatLit ps.getElems.size) do throwError "tuple pattern arity mismatch"
@@ -838,23 +934,6 @@ where
       let types ← inferType applied
       observe tag start.getNat stop.getNat types (some ty) (some name)
       ctorPatterns (mkIdent name) ps.getElems.toList types #[]
-    | `(dtRecordPattern[ $parts:dtField,* ]) =>
-      let ty ← whnf ty
-      let some name := ty.getAppFn.constName? | throwError "record pattern needs a structure"
-      let env ← getEnv
-      let some keys := recordFields env name | throwError "expected a record pattern for {ty}"
-      let ctor := recordConstructor env name
-      let mut data : NameMap Term := {}
-      for part in parts.getElems do
-        let `(dtField| $id:ident $_:num $_:num := $pattern:term) := part | throwUnsupportedSyntax
-        unless keys.contains id.getId do throwErrorAt id "no such record field"
-        if (data.find? id.getId).isSome then throwErrorAt id "duplicate record pattern field"
-        data := data.insert id.getId pattern
-      let fields ← keys.mapM fun key => do
-        if let some pattern := data.find? key then return pattern
-        `(_)
-      let applied ← specialized ctor ty.getAppArgs ty
-      ctorPatterns (mkIdent ctor) fields.toList (← inferType applied) #[]
     | _ => return #[pat]
 
   ctorPatterns (ctor : Ident) (ps : List Term) (ty : Expr)
@@ -927,8 +1006,11 @@ private def elaborateMotive (motiveType : Expr) (mot : Option Term)
             for j in [:count] do
               let old ← whnf (← tupleComponent actuals[i]! j count)
               let fresh ← tupleComponent args[i]! j count
-              components := components.push (old, fresh)
+              components := components.push (eraseTupleLabels old, fresh)
+        -- An index and its occurrences in the result can carry different slot labels.
+        let actuals := actuals.map eraseTupleLabels
         let replaced := t.replace fun x =>
+          let x := eraseTupleLabels x
           match actuals.idxOf? x with
           | some i => args[i]?
           | none => (components.find? (·.1 == x)).map (·.2)
@@ -953,13 +1035,21 @@ private def asBinder (x : Term) : TermElabM Ident := do
   if x.raw.getKind == ``Lean.Parser.Term.hole then return mkIdent `unused
   throwErrorAt x "use a variable or wildcard here"
 
+private def recursorPattern (pat : Term) (structCtor : Option Name) : Option (String × Array Term) := do
+  if let `(dtCtorPattern[ $tag:ident ; $_:num ; $_:num ; $ps:term,* ]) := pat then
+    return (tag.getId.getString!, ps.getElems)
+  let ctor ← structCtor
+  let `(dtTuplePattern[ $ps:term,* ]) := pat | none
+  return (ctor.getString!, ps.getElems)
+
 private def buildMinor (ctorName : Name) (fieldCount bindCount : Nat) (minor : Expr)
     (arms : Array CaseArm) : TermElabM Expr := do
+  let structCtor := (recordFields (← getEnv) ctorName.getPrefix).map fun _ => ctorName
   let mut matching := #[]
   for arm in arms do
-    if let `(dtCtorPattern[ $tag:ident ; $_:num ; $_:num ; $ps:term,* ]) := arm.pattern then
-      if ctorName.getString! == tag.getId.getString! then
-        matching := matching.push (arm, ps.getElems)
+    if let some (tag, fields) := recursorPattern arm.pattern structCtor then
+      if ctorName.getString! == tag then
+        matching := matching.push (arm, fields)
     else if arm.pattern.raw.isIdent || arm.pattern.raw.getKind == ``Lean.Parser.Term.hole then
       throwErrorAt arm.ref "recursor cases require explicit constructor patterns"
     else
@@ -1037,9 +1127,11 @@ private def recursorMatch (value ty : Expr) (mot : Option Term) (cases : Array C
         appliedMinor := mkApp appliedMinor expr
         seen := seen.push (owner, ctor.getString!)
       for i in [:caseSets.size] do
+        let env ← getEnv
+        let structCtor := (recordShape env caseSets[i]!.family).map fun (name, _) => recordConstructor env name
         for arm in caseSets[i]!.cases do
-          if let `(dtCtorPattern[ $tag:ident ; $_:num ; $_:num ; $_:term,* ]) := arm.pattern then
-            unless seen.contains (i, tag.getId.getString!) do
+          if let some (tag, _) := recursorPattern arm.pattern structCtor then
+            unless seen.contains (i, tag) do
               throwErrorAt arm.ref "unreachable recursor case"
           else
             throwErrorAt arm.ref "expected an explicit constructor case"
@@ -1234,6 +1326,25 @@ elab_rules : term
     if let some result ← commitIfNoErrors? (withoutErrToSorry (withSynthesize tryRecursor)) then
       return result
   elaborate branches
+
+syntax (name := dtDestructure) "dtDestructure[" term ";" term ";"
+  ("(" ident "," term ")"),* ";" term "]" : term
+
+@[term_elab dtDestructure] def elaborateDestructure : TermElab := fun stx type => do
+  let `(dtDestructure[ $value:term ; $pattern:term ; $[($names:ident, $parts:term)],* ; $body:term ]) :=
+    stx | throwUnsupportedSyntax
+  let mut projections := body
+  for (name, part) in (names.zip parts).reverse do
+    projections ← `(let $name := $part; $projections)
+  -- Projections preserve dependent result types when the fields can be projected.
+  -- A proof may still be destructured into a proposition when projecting its data would be forbidden.
+  let elaborateProjections := elabTermEnsuringType projections type (implicitLambda := false)
+  if let some result ← attempt elaborateProjections then return result
+  let matchTerm ← `(dtMatch[ $value | $pattern => $body ])
+  if let some result ← commitIfNoErrors? (withoutErrToSorry (withSynthesize
+      (elabTermEnsuringType matchTerm type (implicitLambda := false)))) then
+    return result
+  elaborateProjections
 
 syntax "dtQuotient[" term ";" term "]" : term
 elab_rules : term

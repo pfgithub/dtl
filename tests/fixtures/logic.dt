@@ -2,11 +2,11 @@ False: Prop = enum {};
 True: Prop = enum { intro };
 true: True = .intro;
 Flag: Type = enum { off, on };
-Not = <P: Prop> Prop :: struct { proves_false: (P) False };
-Equiv = <P: Prop, Q: Prop> Prop :: struct { forward: (P) Q, backward: (Q) P };
+Not = <P: Prop> Prop :: struct (proves_false: (P) False);
+Equiv = <P: Prop, Q: Prop> Prop :: struct (forward: (P) Q, backward: (Q) P);
 Exists = <A: Type, P: (A) Prop> Prop :: enum { intro: (witness: A, proof: P(witness)) };
-Forall = <A: Type, P: (A) Prop> Prop :: struct { prove: (a: A) P(a) };
-Pack = (A: Type, P: (A) Prop) Type :: struct { witness: A, proof: P(witness) };
+Forall = <A: Type, P: (A) Prop> Prop :: struct (prove: (a: A) P(a));
+Pack = (A: Type, P: (A) Prop) Type :: struct (witness: A, proof: P(witness));
 Eq = <A: Type, a: A> enum (b: A): Prop { refl: Eq<A,a>(a) };
 Witness = <A: Type, P: (A) Prop> Type :: (a: A, P(a));
 choose: <P: Prop, Q: Prop> (P,Q) P = <P,Q> (p,_) p;
@@ -18,10 +18,10 @@ pair: (True, True) = (true, true);
 swapped = { (a,b) = pair; swap(a,b) };
 swapped_args = swap(true,true);
 swapped_nested = {(t: (True,True)) { (a,b) = t; swap(a,b) }}((true,true));
-and_comm_equiv = <P: Prop, Q: Prop> Equiv<(P,Q),(Q,P)> :: {
+and_comm_equiv = <P: Prop, Q: Prop> Equiv<(P,Q),(Q,P)> :: (
     forward: (t) { (a,b) = t; swap(a,b) },
     backward: (t) { (a,b) = t; swap(a,b) },
-};
+);
 or_collapse = <P: Prop> (v: P | P) P :: match v { p: P => p };
 or_comm = <P: Prop, Q: Prop> (v: P | Q) Q | P :: match v {
     p: P => p,
@@ -33,13 +33,13 @@ or_distribute = <P: Prop, Q: Prop, R: Prop> (p: P, qr: Q | R) (P,Q) | (P,R) :: m
     };
 And = (P: Prop, Q: Prop) Prop :: (P, Q);
 Or = (P: Prop, Q: Prop) Prop :: P | Q;
-distributivity = (P: Prop, Q: Prop, R: Prop) Equiv<And(P, Or(Q, R)), Or(And(P, Q), And(P, R))> :: {
+distributivity = (P: Prop, Q: Prop, R: Prop) Equiv<And(P, Or(Q, R)), Or(And(P, Q), And(P, R))> :: (
         forward: (t) { (p,qr) = t; or_distribute(p,qr) },
         backward: (v) match v {
             (p, q: Q) => (p, q)
             (p, r: R) => (p, r)
         },
-    };
+   );
 excluded_middle: <P: Prop> P | Not<P> = axiom;
 de_morgan_and = <P: Prop,Q: Prop> (n: Not<(P,Q)>) Not<P> | Not<Q> :: match (excluded_middle<P>,excluded_middle<Q>) {
         (p: P,q: Q) => match n.proves_false((p,q)) {},
@@ -47,25 +47,25 @@ de_morgan_and = <P: Prop,Q: Prop> (n: Not<(P,Q)>) Not<P> | Not<Q> :: match (excl
         (_,nq: Not<Q>) => nq,
     };
 forall_apply = <A: Type, P: (A) Prop> (f: Forall<A,P>, a: A) P(a) :: f.prove(a);
-forall_true: Forall<Flag,(_) True> = { prove: (_) true };
+forall_true: Forall<Flag,(_) True> = (prove: (_) true);
 applied: True = forall_apply(forall_true,.off);
 exists_ = (pack: Pack(Flag, (_) True)) Exists<Flag,(_) True> :: .intro(pack.witness, pack.proof);
-packed: Pack(Flag, (_) True) = { proof: true, witness: .off };
+packed: Pack(Flag, (_) True) = (witness: .off, proof: true);
 exists_elim = <A: Type, P: (A) Prop, R: Prop> (
     e: Exists<A,P>, f: (a: A, proof: P(a)) R,
 ) R :: match e { .intro(a,proof) => f(a,proof) };
-forall_and = <A: Type,P: (A) Prop,Q: (A) Prop> (p: Forall<A,P>, q: Forall<A,Q>) Forall<A,(a) (P(a),Q(a))> :: {
+forall_and = <A: Type,P: (A) Prop,Q: (A) Prop> (p: Forall<A,P>, q: Forall<A,Q>) Forall<A,(a) (P(a),Q(a))> :: (
         prove: (a) (p.prove(a),q.prove(a)),
-    };
+   );
 poly_alias = swap;
 poly_copy: <P: Prop,Q: Prop> (P,Q) (Q,P) = poly_alias;
 poly_applied: (True,True) = { (a,b) = pair; poly_copy<True,True>(a,b) };
 
-Certificate: Prop = struct { witness: Flag, check: True };
-certificate: Certificate = { witness: .off, check: true };
+Certificate: Prop = struct (witness: Flag, check: True);
+certificate: Certificate = (witness: .off, check: true);
 certified = (c: Certificate) True :: c.check;
 certified_match = (c: Certificate) True :: match c {
-    { witness: _, check: h } => h,
+    (_, h) => h,
 };
 
 from_payload = (p: (a: Flag, True)) Exists<Flag,(_) True> :: .intro(p);

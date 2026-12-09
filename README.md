@@ -65,8 +65,38 @@ id = <A: Type> (x: A) x
 
 Use `Type :: value` to check a value against a type. Braces group expressions
 and enclose blocks. A block contains optional local definitions and ends
-with its result, as in `{ name = value; name }`. Use `{ () }` for a block
-returning the empty tuple and `{}` for an empty record.
+with its result, as in `{ name = value; name }`.
+
+## Named tuple entries and structs
+
+A tuple type can name any of its entries. Values and calls can include those
+names at their declared positions or omit them. Destructure in order, and use
+`.name` to project a named entry.
+
+```dtl
+Flag: Type = enum { off, on }
+Pair: Type = (left: Flag, right: Flag)
+pair: Pair = (.on, right: .off)
+left = pair.left
+
+Switches: Type = struct (left: Flag, right: Flag)
+switches: Switches = (left: .on, .off)
+read: (Switches) Flag = ((x, _)) x
+result = read(switches)
+```
+
+Names in a tuple type also bind components for later entries, as in
+`(witness: A, proof: P(witness))`. A tuple's labels come from its static type,
+and adding a label to a structural tuple type preserves type equality. An
+unannotated `(item: Flag)` denotes a tuple type when both interpretations are
+possible. Use an annotation such as `value: (item: Type) = (item: Flag)` to
+store the type `Flag` as an entry.
+
+A `struct` gives its product a nominal type and uses the same construction
+and pattern syntax. `()` is the empty tuple and also constructs a zero-field
+struct when that struct is expected. To migrate brace record literals, use
+parentheses and place entries in declaration order. For old record patterns,
+write a positional pattern and use `_` for omitted fields.
 
 Newlines and semicolons separate definitions. Newlines and commas separate
 list items. A newline after an operator that needs a right operand, such as

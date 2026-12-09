@@ -9,7 +9,7 @@ from threading import Lock, RLock, Timer
 
 from .checker import Analysis, BackendError, Diagnostic, EditorChecker, source_names
 from .compiler import Compiler, global_name
-from .formatter import format_source
+from .formatter import CONTINUATIONS, format_source
 from .syntax import IDENT, KEYWORDS, PAIRS, Parser, SourceError, Token
 
 
@@ -268,6 +268,31 @@ class Server:
                 return site["members"]
         return []
 
+    @staticmethod
+    def tuple_label(text, cursor, site):
+        parser = Parser(text)
+        start, end = site["start"], site["end"]
+        opening = next(token for token in parser.tokens if token.start == start)
+        index = 0
+        previous = ""
+        entry_start = start + 1
+        for token in parser.tokens:
+            if token.start >= cursor:
+                break
+            if parser.layout.enclosing.get(token.start) != opening:
+                continue
+            if token.text == "," or (token.text == "\n" and previous and previous not in CONTINUATIONS):
+                index += 1
+                entry_start = token.end
+                previous = ""
+            elif token.text != "\n":
+                previous = token.text
+        if index >= len(site["slots"]) or not re.fullmatch(r"\s*\w*", text[entry_start:cursor]):
+            return None
+        if re.match(rf"\s*{IDENT}\s*:(?!:)", text[entry_start:end]):
+            return None
+        return site["slots"][index]
+
     def complete(self, document, cursor):
         report = document.analysis
         text = document.text
@@ -276,14 +301,9 @@ class Server:
             return [source_item(name, 4 if kind == "constructor" else 5)
                     for name, kind in items]
         sites = self.narrow_sites(report, cursor)
-        record = next((s for s in sites if text[s["start"]:s["start"] + 1] == "{"
-                       and any(k == "field" for _, k in s["members"])), None)
-        if record:
-            prefix = text[record["start"]:cursor]
-            if re.search(r"(?:\{|,|\n)\s*\w*$", prefix):
-                existing = set(re.findall(rf"({IDENT})\s*:", text[record["start"]:record["end"]]))
-                return [dict(source_item(name, 5), insertText=f"{name}: ")
-                        for name, kind in record["members"] if kind == "field" and name not in existing]
+        product = next((s for s in sites if s["slots"] and text[s["start"]:s["start"] + 1] == "("), None)
+        if product and (label := self.tuple_label(text, cursor, product)):
+            return [dict(source_item(label, 5), insertText=f"{label}: ")]
         enclosing = [(a, b, symbols) for a, b, symbols in report.compilation.scopes if a <= cursor <= b]
         local = min(enclosing, key=lambda span: span[1] - span[0])[2] if enclosing else ()
         current = next((n for n in report.compilation.origins

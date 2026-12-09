@@ -103,8 +103,8 @@ class CheckerTests(unittest.TestCase):
 
     def test_newline_definitions_and_block_results(self):
         data = self.good(BOOL + """
-        Empty: Type = struct {}
-        empty: Empty = {}
+        Empty: Type = struct ()
+        empty: Empty = ()
         unit_value: () = { () }
         typed_pattern = {
             flag: Flag = .on
@@ -122,7 +122,7 @@ class CheckerTests(unittest.TestCase):
         value = run(.on)
         """)
         self.assertEqual(data["value"]["type"], "Flag")
-        self.bad("bad = {}", "empty braces require a record type")
+        self.bad("bad = {}", "an empty block has no result")
 
     def test_shared_function_and_tuple_syntax(self):
         data = self.good(BOOL + """
@@ -149,6 +149,78 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(data["tuple_result"]["type"], "(Flag)")
         for name in ("via_group", "via_literal", "value", "nested", "with_motive", "unit_call", "implicit_call"):
             self.assertEqual(data[name]["type"], "Flag")
+
+    def test_ordered_tuple_labels_and_structs(self):
+        declarations = FAMILIES + TRUE + """
+        Pair: Type = (left: Flag, right: Flag)
+        pair: Pair = (.on, right: .off)
+        from_projections = (pair.left, pair.right)
+        positional: (Flag, Flag) = pair
+        ascribed = {Pair :: positional}.right
+        nested: ((Flag, Flag)) = (positional)
+        inner = {
+            (p) = ((left: Flag, right: Flag)) :: nested
+            p.right
+        }
+        on: Flag = .on
+        inferred = (left: on, on)
+        direct = (left: on, on).left
+        singleton_type = (field: Flag)
+        type_value: (field: Type) = (field: Flag)
+        get: (left: Flag, Flag) Flag = (value, _) value
+        same: Eq<Flag, .on>(get(left: .on, .off)) = .refl
+        relabeled = {(before: Flag, after: Flag) Flag} :: get
+        relabeled_result = relabeled(before: .on, .off)
+
+        Witness: Type = (item: Flag, proof: Eq<Flag, .on>(item))
+        witness: Witness = (.on, proof: .refl)
+        dependent: Eq<Flag, .on>(witness.item) = witness.proof
+        Box: Type = struct (item: Flag, proof: Eq<Flag, .on>(item))
+        box: Box = (item: .on, .refl)
+        unpack = (b: Box) Flag :: match b { (x, _) => x }
+        same_box: Eq<Flag, .on>(unpack(box)) = .refl
+        Empty: Type = struct ()
+        empty: Empty = ()
+        from_empty = (b: Empty) Flag :: match b { () => .on }
+        Choice: Type = enum { both: (left: Flag, right: Flag) }
+        choice: Choice = .both(.on, right: .off)
+        Children = <A: Type> Type :: enum { none, child: A }
+        Tree: Type = struct (children: Children<Tree>)
+        leaf: Tree = (.none)
+        contents = leaf.children
+        Chain: Type = struct (next: Chain)
+        copy_chain = (c: Chain) Chain :: match c {
+            (child) with (copied) => (copied)
+        }
+        Certificate: Prop = struct (witness: Flag, certify: (Flag) True)
+        lambda_cert = ((w, cert): Certificate) True :: cert(w)
+        local_cert = (c: Certificate) True :: {
+            (w, cert) = c
+            cert(w)
+        }
+        """
+        data = self.good(declarations)
+        self.assertEqual(data["inferred"]["type"], "(left: Flag, Flag)")
+        self.assertEqual(data["from_projections"]["type"], "(Flag, Flag)")
+        self.assertEqual(data["singleton_type"]["type"], "Type")
+        self.assertEqual(data["contents"]["type"], "Children<Tree>")
+        for name in ("ascribed", "direct", "inner", "relabeled_result"):
+            self.assertEqual(data[name]["type"], "Flag")
+        for name in ("same", "dependent", "same_box", "copy_chain", "lambda_cert", "local_cert"):
+            self.assertEqual(data[name]["axioms"], [])
+
+        for value, reason in (
+            ("Pair :: (right: .off, .on)", "slot 1 expects label left"),
+            ("get(.on, right: .off)", "slot 2 has no label"),
+            ("(left: on, left: on)", "duplicate tuple label"),
+            ("positional.left", "no such field"),
+            ("{(Flag, Flag) :: pair}.left", "no such field"),
+            ("Box :: witness", "type mismatch"),
+            ("(c: Certificate) Flag :: c.witness", "elimination"),
+            ("((w, _): Certificate) Flag :: w", "elimination"),
+        ):
+            with self.subTest(value=value):
+                self.bad(declarations + f"bad = {value}\n", reason)
 
     def test_name_isolation_and_surface_rejections(self):
         for name in ("True", "False", "Nat", "Eq", "Classical", "PSigma", "sorryAx"):
@@ -181,12 +253,12 @@ class CheckerTests(unittest.TestCase):
         cases = [
             (FAMILIES + "bad = .on;", "expected type"),
             (BOOL + "bad: Flag = .unknown;", "unknown constructor"),
-            (BOOL + "Pair: Type = struct { a: Flag, b: Flag }; bad: Pair = { a: .on };", "missing record"),
+            (BOOL + "Pair: Type = struct (a: Flag, b: Flag); bad: Pair = (a: .on);", "tuple arity mismatch"),
             (FAMILIES + "bad = <A: Type,P: (A) Prop> (a: A,b: A,h: P(a)) Exists<A,P> :: .intro(b,h);",
              "type mismatch"),
             (FAMILIES + "bad = <A: Type,P: (A) Prop> (e: Exists<A,P>) A :: match e { .intro(a,_) => a };",
              "elimination|eliminate"),
-            (TRUE + BOOL + "S: Prop = struct { x: Flag, h: True }; bad = (s: S) Flag :: s.x;",
+            (TRUE + BOOL + "S: Prop = struct (x: Flag, h: True); bad = (s: S) Flag :: s.x;",
              "elimination"),
             (BOOL + "Other: Type = enum { tag }; bad = (f: Flag) match f {.off => {Flag | Other :: .off}, .on => {Flag :: .on} };", "type mismatch|expected"),
             ("Bad: Type = enum { intro: (Bad) Bad };", "positive|recursive"),
@@ -214,15 +286,15 @@ class CheckerTests(unittest.TestCase):
     def test_structural_sum_patterns(self):
         self.good(FAMILIES + """
         Other: Type = enum { tag }
-        Box = (A: Type) Type :: struct { value: A }
+        Box = (A: Type) Type :: struct (value: A)
         Case = (A: Type) Type :: enum { wrap: A }
 
         from_record = (v: Box(Flag) | Box(Other)) Flag :: match v {
-            { value: f: Flag } => f
-            { value: x: Other } => .off
+            (f: Flag) => f
+            (x: Other) => .off
         }
-        record_left: Eq<Flag, .on>(from_record({Box(Flag) :: { value: .on }})) = .refl
-        record_right: Eq<Flag, .off>(from_record({Box(Other) :: { value: .tag }})) = .refl
+        record_left: Eq<Flag, .on>(from_record({Box(Flag) :: (value: .on)})) = .refl
+        record_right: Eq<Flag, .off>(from_record({Box(Other) :: (value: .tag)})) = .refl
 
         from_constructor = (v: Case(Flag) | Case(Other)) Flag :: match v {
             .wrap(x: Other) => .off
@@ -232,7 +304,7 @@ class CheckerTests(unittest.TestCase):
         constructor_right: Eq<Flag, .off>(from_constructor({Case(Other) :: .wrap(.tag)})) = .refl
 
         all_records = (v: Box(Flag) | Box(Other)) Flag :: match v {
-            { value: _ } => .on
+            (_) => .on
         }
         whole_sum = (v: Flag | Other) Flag | Other :: match v { whole => whole }
         """)
@@ -240,7 +312,7 @@ class CheckerTests(unittest.TestCase):
     def test_bare_sum_fallback_binding(self):
         data = self.good("""
         False: Prop = enum {}
-        Not = (P: Prop) Prop :: struct { contradiction: (P) False }
+        Not = (P: Prop) Prop :: struct (contradiction: (P) False)
         missing_middle: (P: Prop) P | Not(P) = axiom
         False.prove_anything = <P: Prop> (h: False) P :: match h {}
 
@@ -260,7 +332,7 @@ class CheckerTests(unittest.TestCase):
         }
         """)
         proof = data["double_negation_elim"]
-        self.assertEqual(proof["type"], "(P: Prop) (Not(Not(P))) P")
+        self.assertEqual(proof["type"], "(P: Prop) (not_not_p: Not(Not(P))) P")
         self.assertEqual(list(map(source_names, proof["axioms"])), ["missing_middle"])
         self.bad(BOOL + """
         Other: Type = enum { tag }

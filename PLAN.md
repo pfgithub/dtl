@@ -19,22 +19,22 @@ False: Prop = enum {};
 True: Prop = enum { intro };
 true: True = .intro;
 
-Not = <P: Prop> Prop :: struct {
+Not = <P: Prop> Prop :: struct (
     proves_false: (P) False,
-};
+);
 
-Equiv = <P: Prop, Q: Prop> Prop :: struct {
+Equiv = <P: Prop, Q: Prop> Prop :: struct (
     forward: (P) Q,
     backward: (Q) P,
-};
+);
 
 Exists = <A: Type, P: (A) Prop> Prop :: enum {
     intro: (witness: A, proof: P(witness)),
 };
 
-Forall = <A: Type, P: (A) Prop> Prop :: struct {
+Forall = <A: Type, P: (A) Prop> Prop :: struct (
     prove: (a: A) P(a),
-};
+);
 
 identity = <P: Prop> (p: P) p;
 and_comm = <P: Prop, Q: Prop> (p: P, q: Q) (q, p);
@@ -84,7 +84,7 @@ b = swap(true, true);
 
 `f(a,b)`, `f(a)`, and `f()` pass tuples of arity two, one, and zero. `f(a)(b)` is valid when the first result is itself a function. `(A,B) C` takes a two-element tuple and `(A) (B) C` takes successive singleton tuples. The body extends to the right.
 
-Lambda inputs are irrefutable patterns, not distinct parameter-list syntax. The same tuple, record and variable patterns used in matches can bind function arguments when irrefutable. Typed patterns may annotate individual components or the whole input. An unannotated lambda needs an expected input type; a typed lambda can synthesize its type, including its result when the body synthesizes one. Examples:
+Lambda inputs are irrefutable patterns, not distinct parameter-list syntax. The same tuple and variable patterns used in matches can bind function arguments when irrefutable. Typed patterns may annotate individual components or the whole input. An unannotated lambda needs an expected input type; a typed lambda can synthesize its type, including its result when the body synthesizes one. Examples:
 
 ```dtl
 identity = <A: Type> (x: A) x;
@@ -105,11 +105,11 @@ Witness = <A: Type, P: (A) Prop> Type :: (a: A, P(a));
 
 `(A,B)` forms a product type, `(a,b)` a product value, `(a,b)` in pattern position destructures it. N-ary tuples are supported; nested tuples differ from flat ones. `()` is computational unit type/value (by context); `{x}` groups and `(x)` is a singleton tuple. Tuple lists allow trailing commas.
 
-Named type entries bind their values in later entries, not record fields. `(a: A, proof: P(a))` is a dependent pair. Check left-to-right, substituting earlier values into later expected types; destructuring must preserve dependency. Supply expected element types when checking tuple literals, including nested implicit injections. Do not silently coerce an already synthesized tuple element-by-element; destructure and rebuild instead.
+Named type entries bind their values in later entries and provide field projections. `(a: A, proof: P(a))` is a dependent pair. Check left-to-right, substituting earlier values into later expected types; destructuring must preserve dependency. Supply expected element types when checking tuple literals, including nested implicit injections. Do not silently coerce an already synthesized tuple element-by-element; destructure and rebuild instead.
 
 Nonempty all-proof tuples inhabit `Prop`. Mixed data/proof tuples inhabit the appropriate computational universe. This classification must be checked by the kernel (a mixed dependent tuple cannot be treated as a proof just to fit an annotation). Backend encodings may use generated inductives/products/dependent pairs, but must preserve arity, dependency, universe, and permitted elimination. Unit is computational; a user-defined `True` is separate.
 
-### Proposal: one syntax for positional and named products
+### Positional and named entries
 
 Use ordered `(…)` lists for product types, values, patterns and arguments. In a type, `label: A` names a slot of type `A`. In a value, `label: value` optionally spells out the name of the slot at that position. Every entry consumes one slot, and entries can mix named and unnamed spellings. For example, given `Flag: Type = enum { off, on }`:
 
@@ -144,18 +144,16 @@ equiv_refl = (P: Prop) Equiv(P, P) :: (
 
 This preserves nominal identity, recursive structure declarations and the ability to declare a proposition with data fields, with elimination checked by the kernel. `()` is the empty product and constructs a zero-field struct when that struct is expected. A structural singleton keeps the existing `(x)` spelling, with `(label: x)` available for a named singleton. Braces serve grouping, blocks and the existing enum and match forms. `::` supplies a type when contextual constructors need one.
 
-Use one tuple list grammar and elaborate `:` in context. An expected universe selects a product type. An expected tuple or struct selects a value. In an unannotated binding such as `t = (item: Flag)`, both interpretations may be possible because `Flag` is itself a value. Prefer a product type there to preserve existing named dependent aliases, and allow an expected type to select the literal. Carry structural labels through inference and aliases for projection and editor output while comparing types by the ordered component types and dependencies. Elaborate construction and destructuring of nominal structs using their kernel-checked constructors and eliminators.
-
-Migrate record literals from braces to parentheses, ordering their entries as declared by the struct. Replace record patterns with positional patterns, inserting `_` for any omitted fields. Write struct bodies as `struct (field: A)` and empty record literals as `()`. Remove the brace record forms after migrating the exercises and checking optional labels, wrong-order errors, dependencies, typed sum patterns and kernel elimination restrictions.
+An expected universe selects a product type. An expected tuple or struct selects a value. In an unannotated binding such as `t = (item: Flag)`, both interpretations may be possible because `Flag` is itself a value. Prefer a product type there and allow an expected type to select the literal. Carry structural labels through inference and aliases for projection and editor output while comparing types by the ordered component types and dependencies.
 
 ## 6. Structures, enums, recursive and indexed families
 
 ```dtl
 Flag: Type = enum { off, on };
-Pair = <A: Type> Type :: struct { first: A, second: A };
+Pair = <A: Type> Type :: struct (first: A, second: A);
 Option = <A: Type> Type :: enum { none, some: A };
 value: Option<Flag> = .some(.on);
-record: Pair<Flag> = { first: .off, second: .on };
+record: Pair<Flag> = (first: .off, second: .on);
 
 Nat: Type = enum { zero, succ: Nat };
 List = <A: Type> Type :: enum {
@@ -164,9 +162,9 @@ List = <A: Type> Type :: enum {
 };
 ```
 
-These are illustrative declarations made in source files, not built-ins. Nominal definitions require a universe annotation, either `Name: Sort = enum/struct {...}` or under a binder prefix `Name = <...> Sort :: enum/struct {...}`. Non-nominal type-valued definitions are transparent aliases. The prefix is the same abstraction syntax, not declaration-level sugar; a terminal nominal RHS is specially elaborated as a family declaration. Allow explicit prefix groups too. A nominal definition is not a first-class runtime type generator.
+These are illustrative declarations made in source files, not built-ins. Nominal definitions require a universe annotation, as in `Name: Sort = struct (...)` or `Name = <...> Sort :: enum {...}`. Non-nominal type-valued definitions are transparent aliases. The prefix is the same abstraction syntax, not declaration-level sugar; a terminal nominal RHS is specially elaborated as a family declaration. Allow explicit prefix groups too. A nominal definition is not a first-class runtime type generator.
 
-- Record literals omit the type name. Check against the expected structure, exactly once per declared field, with dependent field types checked in declaration order. Allow projections `r.field` only if the backend permits elimination from that structure. Constructor names are local to each nominal type, not globally looked up. A contextual constructor `.tag` (nullary) or `.tag(payload)` requires an expected type or a usable type constraint. `.tag(a,b)` supplies one tuple payload. Unknown/ambiguous contextual names fail; use `::` to provide a type. Record patterns use `{ field: pattern }`.
+- Tuple literals checked against a struct construct its fields in declaration order. Each declared field gets one entry, with an optional label at that position. Allow projections `r.field` only if the backend permits elimination from that structure. Constructor names are local to each nominal type, not globally looked up. A contextual constructor `.tag` (nullary) or `.tag(payload)` requires an expected type or a usable type constraint. `.tag(a,b)` supplies one tuple payload. Unknown/ambiguous contextual names fail; use `::` to provide a type. Structure patterns use positional tuples.
 - Named enums are tagged inductive families, including empty enums. A zero-field struct is inhabited. Empty matches are allowed where coverage has no possible cases and the result type is known. Constructor fields may be dependent. Flatten payload telescopes internally when needed, including proof constructors whose fields contain data.
 - Support recursive, nested and mutually recursive inductives, strict positivity, valid parameter uniformity, universe conditions and constructor result checks. An unsupported form must fail explicitly; never encode it with an unchecked axiom. For recursion within a definition, the family name is in scope in its constructor types. Mutual declarations are grouped by `mutual { declaration; ... }`; register all family signatures before checking constructors. Reject arbitrary mutually recursive value bindings.
 
@@ -461,7 +459,7 @@ ascription    := typeExpr '::' expr
 
 A type position or expected universe selects Pi formation. An expected function type selects a function value. In an inferred value binding, a valid binder pattern defaults to a function value and requires enough input annotations to synthesize its type. A lambda can return types. Use a universe annotation to select a function type for an ambiguous alias. Nominal declarations recognize a terminal `Sort :: struct` or `Sort :: enum` beneath function inputs, and indexed enums also support `enum (indices): Sort`.
 
-A block may end in a bare expression, following zero or more local definitions. A nonempty record literal uses named fields such as `{ field: value }`; empty braces require an expected record type. The match subject ends before `motive` or the arm block. Commas and newlines separate list entries. A line break after an operator that requires a right operand continues the expression. Start a function body on the same line as its input delimiter. Unions bind more tightly than `::`; group a function type with braces to use it on the left of `::`.
+A block may end in a bare expression, following zero or more local definitions. The match subject ends before `motive` or the arm block. Commas and newlines separate list entries. A line break after an operator that requires a right operand continues the expression. Start a function body on the same line as its input delimiter. Unions bind more tightly than `::`; group a function type with braces to use it on the left of `::`.
 
 **Elaboration:** implement bidirectional inference/checking, scoped metavariables, capture-avoiding substitution, occurs checks, reduction as needed and unification using definitional equality. Maintain rigid abstract parameter contexts; speculate on sum injections with transactional constraints. Resolve contextual constructor names only against expected types or other actual constraints. Check tuple component dependencies left-to-right. Translate matches into checked recursors, respecting all motive/minor-premise signatures, coverage, positivity, and elimination restrictions. Do not use the backend's standard-library proof search or automatically select axioms. Maintain original declaration/constructor names for diagnostics and type printing. Allow a backend-term dump to aid debugging without exposing a recursor syntax to source programs.
 
@@ -568,7 +566,7 @@ Preserve source metadata through parsing and elaboration: spans for declaration 
 | Feature / request | Required behavior |
 |---|---|
 | Hover — `textDocument/hover` | Show a declaration's source name and declared or inferred type, including implicit binders and dependent tuple/function types. Show local binder types, resolved constructor payload/result types, field types and the instantiated type of a reference or application when available. For induction hypotheses, show their actual motive-dependent types. Render types in the proposed language's syntax, not raw backend terms. Where available, distinguish explicit axioms and show transitive source-axiom dependencies of checked declarations. |
-| Autocomplete — `textDocument/completion` | Offer valid language keywords and primitives, earlier accessible declarations and lexically scoped local binders, including implicit parameters and induction hypotheses. After `.`, suggest constructors of the expected enum or quotient type; after a receiver's `.`, suggest its valid projections. In expected record contexts, suggest missing fields; when expected-type information is available, prioritize compatible values and constructors. Do not suggest out-of-scope names, unrelated enum tags, backend library definitions or generated recursors. If context is unresolved, fall back to safe lexical suggestions rather than guessing a type. |
+| Autocomplete — `textDocument/completion` | Offer valid language keywords and primitives, earlier accessible declarations and lexically scoped local binders, including implicit parameters and induction hypotheses. After `.`, suggest constructors of the expected enum or quotient type; after a receiver's `.`, suggest its valid projections. In expected tuple or struct contexts, suggest the label at the current position; when expected-type information is available, prioritize compatible values and constructors. Do not suggest out-of-scope names, unrelated enum tags, backend library definitions or generated recursors. If context is unresolved, fall back to safe lexical suggestions rather than guessing a type. |
 | Jump to definition — `textDocument/definition` | Resolve references to their exact source declaration or binder, including shadowed locals, implicit parameters, dependent tuple binders, typed match patterns, induction hypotheses, contextual constructors and field projections. Use the enclosing user declaration/field/tag rather than a generated backend symbol. Return an appropriate source location or no result for a primitive without a source definition. Navigation is within the current file only. |
 | Diagnostics — `textDocument/publishDiagnostics` | Publish parser, elaborator and kernel errors with precise ranges, source-level expected/actual types and meaningful explanations as in §13. Include missing match cases, ambiguous injections, unresolved implicit arguments, positivity violations, invalid proof elimination, wrong dependent witnesses and quotient compatibility failures. Diagnostics update while typing and clear when fixed. Explicit, well-typed axioms are not errors. |
 

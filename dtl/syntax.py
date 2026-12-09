@@ -150,15 +150,13 @@ class Parser:
     def node(self, kind, start, *args):
         return Node(kind, start, self.tokens[self.i - 1].end, args)
 
-    def series(self, closing, item, first=()):
-        values = list(first)
-        if not values:
-            self.newlines()
-            if self.accept(closing):
-                return (), False
-            if self.token.text in CLOSERS or not self.token.text:
-                self.missing_close(closing)
-            values.append(item())
+    def series(self, closing, item):
+        self.newlines()
+        if self.accept(closing):
+            return (), False
+        if self.token.text in CLOSERS or not self.token.text:
+            self.missing_close(closing)
+        values = [item()]
         while True:
             comma = bool(self.accept(","))
             newline = self.newlines()
@@ -273,7 +271,8 @@ class Parser:
 
     def postfix(self, functions, stop_brace):
         head = self.primary()
-        if functions and head.kind in ("tuple", "group") and self.starts_body(stop_brace):
+        projecting = head.kind == "tuple" and self.at(".") and self.token.start == head.end
+        if functions and head.kind in ("tuple", "group") and not projecting and self.starts_body(stop_brace):
             self.function_bodies.add(self.token.start)
             body = self.expr(stop_brace=stop_brace)
             return self.node("function", head.start, head, body)
@@ -363,10 +362,11 @@ class Parser:
                 self.newlines()
                 sort = self.expr(False, stop_brace=True)
             self.newlines()
-            self.need("{")
             if token.text == "struct":
-                fields, _ = self.series("}", self.field)
+                self.need("(")
+                fields, _ = self.series(")", self.field)
             else:
+                self.need("{")
                 fields, _ = self.series("}", lambda: self.constructor(bool(indices)))
             return self.node(token.text, token.start, indices, sort, fields)
         if token.text == "quotient":
@@ -382,16 +382,14 @@ class Parser:
     def brace(self, opening):
         self.newlines()
         if self.accept("}"):
-            return self.node("empty", opening.start)
+            raise SourceError("an empty block has no result; use '()' for an empty tuple",
+                              opening.start, self.tokens[self.i - 1].end)
         bindings = []
         while not self.at("}"):
             if self.token.text in CLOSERS or not self.token.text:
                 self.missing_close("}")
             item = self.expr()
             annotation = self.annotation(typed=True)
-            if annotation and not self.at("=") and not bindings and item.kind == "name":
-                fields, _ = self.series("}", self.field, ((item.args[0], annotation),))
-                return self.node("record", opening.start, fields)
             if self.at("="):
                 value = self.binding_value()
                 self.statement_end("}")
@@ -411,7 +409,7 @@ class Parser:
         name = self.name()
         self.need(":")
         self.newlines()
-        return name, self.expr(typed=True)
+        return name, self.expr()
 
     def constructor(self, indexed):
         name = self.name()
